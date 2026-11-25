@@ -13,6 +13,7 @@ import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import { getBootstrap, putBootstrap, getFileContent, saveFileContent } from './bootstrap.js';
+import { sendStoredFile } from './serveFile.js';
 import { db, deleteFileBlob, getStateRevision } from './db.js';
 import { buildMcpHandler } from './mcp/wire.js';
 import { createMcpProxy } from './mcpProxy.js';
@@ -781,9 +782,7 @@ app.get('/api/files/:id/content', (req, res) => {
     if (!file) {
       return res.status(404).json({ error: 'File not found' });
     }
-    res.setHeader('Content-Type', file.mimeType);
-    res.setHeader('Cache-Control', 'private, max-age=3600');
-    fs.createReadStream(file.path).pipe(res);
+    sendStoredFile(res, file);
   } catch (err) {
     console.error('GET file content error:', err);
     res.status(500).json({ error: 'Failed to read file' });

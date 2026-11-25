@@ -14,14 +14,111 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url
 ).toString();
 
-const arrayBufferToBase64 = (buffer: ArrayBuffer) => {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
+// Native, streaming Blob -> data URL (no per-byte JS loop, no giant intermediate string in our own code).
+const blobToDataUrl = (blob: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+
+// ---------------------------------------------------------------------------------------------------------
+// Lazy page rendering
+//
+// Rendering every page of a PDF at once makes the browser hold one canvas + one text layer per page. A 38-page
+// scan is enough to make iPad Safari kill the tab ("A problem repeatedly occurred on ..."), because iOS gives
+// each tab a hard memory ceiling. So a page is only rendered while it is near the viewport; far pages are an
+// empty box of the right height (so scrolling, page numbers and the annotation overlay keep their geometry),
+// and react-pdf frees a page's canvas when it unmounts.
+// ---------------------------------------------------------------------------------------------------------
+
+/** Pages within this distance of the scroll viewport are rendered (1 = one viewport height above and below). */
+const RENDER_AHEAD_MARGIN = '100% 0px';
+
+/** Cap on pixels in one page canvas (width * height * dpr^2); the canvas is the main memory cost on iPad. */
+const MAX_CANVAS_PIXELS = 4_000_000;
+
+const pageDevicePixelRatio = (cssWidth: number, aspect: number) => {
+  const cssPixels = Math.max(1, cssWidth * cssWidth * aspect);
+  const budget = Math.sqrt(MAX_CANVAS_PIXELS / cssPixels);
+  return Math.max(0.5, Math.min(window.devicePixelRatio || 1, 2, budget));
+};
+
+/** The fields of react-pdf's page callback that we use. */
+interface PageInfo {
+  pageNumber: number;
+  width: number;
+  height: number;
+  originalWidth: number;
+  originalHeight: number;
+}
+
+interface LazyPdfPageProps {
+  pageNumber: number;
+  width: number;
+  /** height / width to reserve until this page's own size is known (taken from page 1). */
+  aspect: number;
+  scrollRootRef: React.RefObject<HTMLElement | null>;
+  /** Render regardless of position (used while exporting, which reads every page's canvas). */
+  forceRender: boolean;
+  onLoadSuccess: (page: PageInfo) => void;
+}
+
+const LazyPdfPage: React.FC<LazyPdfPageProps> = ({ pageNumber, width, aspect, scrollRootRef, forceRender, onLoadSuccess }) => {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(pageNumber <= 2); // first pages render immediately, no blank flash
+  const [ownAspect, setOwnAspect] = useState<number | null>(null);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const observer = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), {
+      root: scrollRootRef.current,
+      rootMargin: RENDER_AHEAD_MARGIN,
+    });
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [scrollRootRef]);
+
+  const shouldRender = near || forceRender;
+  // `data-rendered` tells the export code which pages have drawn their canvas. It is written on the DOM node
+  // (not kept in React state) so it can be reset when the page unmounts without a state update inside an effect.
+  const markRendered = (value: boolean) => boxRef.current?.setAttribute('data-rendered', String(value));
+  useEffect(() => {
+    if (!shouldRender) markRendered(false);
+  }, [shouldRender]);
+
+  const effectiveAspect = ownAspect ?? aspect;
+  const handleLoad = useCallback(
+    (page: PageInfo) => {
+      const w = page.originalWidth || page.width;
+      const h = page.originalHeight || page.height;
+      if (w && h) setOwnAspect(h / w);
+      onLoadSuccess(page);
+    },
+    [onLoadSuccess]
+  );
+
+  return (
+    <div
+      ref={boxRef}
+      data-rendered="false"
+      style={{ width, minHeight: Math.round(width * effectiveAspect) }}
+    >
+      {shouldRender && (
+        <Page
+          pageNumber={pageNumber}
+          width={width}
+          devicePixelRatio={pageDevicePixelRatio(width, effectiveAspect)}
+          onLoadSuccess={handleLoad}
+          onRenderSuccess={() => markRendered(true)}
+          renderTextLayer
+          renderAnnotationLayer
+        />
+      )}
+    </div>
+  );
 };
 
 type SpreadMode = 'fit-width' | 'fit-page' | 'two-page' | 'custom';
@@ -48,9 +145,11 @@ const DocumentViewer: React.FC = () => {
     setActiveDocument,
   } = useAppStore();
   const [numPages, setNumPages] = useState<number | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [overlayHeight, setOverlayHeight] = useState(0);
-  const [cachedPdfUrl, setCachedPdfUrl] = useState<string | null>(null);
+  // Object URL of the loaded PDF Blob, and any load error, each tagged with the file they belong to so that
+  // switching files never shows the previous file's PDF or error (and no state reset is needed in an effect).
+  const [pdfSource, setPdfSource] = useState<{ fileId: string; url: string } | null>(null);
+  const [pdfError, setPdfError] = useState<{ fileId: string; message: string } | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
 
   // Spread & Zoom states
@@ -67,49 +166,75 @@ const DocumentViewer: React.FC = () => {
   const pageRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   const file = files.find((f) => f.id === activeDocumentId);
+  const pdfData = pdfSource && pdfSource.fileId === file?.id ? pdfSource.url : null;
+  const loadError = pdfError && pdfError.fileId === file?.id ? pdfError.message : null;
+  const fileIdForErrors = file?.id;
+  const setLoadError = useCallback(
+    (message: string | null) => setPdfError(message && fileIdForErrors ? { fileId: fileIdForErrors, message } : null),
+    [fileIdForErrors]
+  );
 
-  // Convert blob/relative to base64 if needed + Offline IndexedDB cache
+  // Load the PDF as a Blob and hand pdf.js an object URL, plus an offline copy in IndexedDB.
+  //
+  // This used to turn the whole file into a base64 string, cache that string, then decode it back byte by byte
+  // with atob() into a Uint8Array: about five in-memory copies of the file before the first page rendered, which
+  // by itself is a lot for a 15 MB PDF on an iPad. A Blob is one copy (and the browser may keep it on disk), and
+  // pdf.js reads it from the object URL.
   useEffect(() => {
-    setCachedPdfUrl(null);
     if (!file?.id) return;
-    const cacheKey = `clio-pdf-cache:${file.id}`;
+    const isPdf = !!file.type?.includes('pdf') || !!file.dataUrl?.startsWith('data:application/pdf');
+    if (!isPdf) return;
 
-    if (file.dataUrl?.startsWith('data:application/pdf;base64,')) {
-      idbSet(cacheKey, file.dataUrl).catch(() => {});
-      return;
-    }
+    const fileId = file.id;
+    const sourceUrl = file.dataUrl;
+    const cacheKey = `clio-pdf-cache:${fileId}`;
+    let cancelled = false;
+    let objectUrl: string | null = null;
 
-    if (!file.type?.includes('pdf')) return;
+    const show = (blob: Blob) => {
+      if (cancelled) return;
+      objectUrl = URL.createObjectURL(blob);
+      setPdfSource({ fileId, url: objectUrl });
+    };
 
-    const loadOrCache = async () => {
+    (async () => {
       try {
-        if (file.dataUrl) {
-          const res = await fetch(file.dataUrl);
+        if (sourceUrl) {
+          const res = await fetch(sourceUrl); // works for /api/files/<id>/content and for data: URLs
           if (res.ok) {
-            const buf = await res.arrayBuffer();
-            const base64 = `data:application/pdf;base64,${arrayBufferToBase64(buf)}`;
-            idbSet(cacheKey, base64).catch(() => {});
-            if (!file.dataUrl.startsWith('/api/files/')) {
-              updateFile(file.id, { dataUrl: base64 });
-            } else {
-              setCachedPdfUrl(base64);
+            const blob = await res.blob();
+            idbSet(cacheKey, blob).catch(() => {});
+            show(blob);
+            // Other sources (blob:, http:) used to be converted to a data URL so the store could persist and
+            // sync them. Keep that, using the native FileReader instead of a JS loop.
+            if (!/^(\/api\/files\/|data:)/.test(sourceUrl)) {
+              blobToDataUrl(blob)
+                .then((dataUrl) => !cancelled && updateFile(fileId, { dataUrl }))
+                .catch(() => {});
             }
             return;
           }
         }
       } catch {
-        // Offline fallback: read from IndexedDB cache
+        // Offline: fall back to the IndexedDB copy below.
       }
       try {
-        const cached = await idbGet<string>(cacheKey);
+        // Older versions cached a base64 data-URL string; newer ones cache the Blob.
+        const cached = await idbGet<Blob | string>(cacheKey);
         if (cached) {
-          setCachedPdfUrl(cached);
+          show(typeof cached === 'string' ? await (await fetch(cached)).blob() : cached);
+          return;
         }
       } catch (e) {
         console.error('Offline PDF cache lookup failed:', e);
       }
+      if (!cancelled) setPdfError({ fileId, message: 'PDF unavailable' });
+    })();
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-    loadOrCache();
   }, [file?.id, file?.dataUrl, file?.type, updateFile]);
 
   // Observe scroll container dimensions to support responsive "Fit Width" spreading
@@ -229,33 +354,19 @@ const DocumentViewer: React.FC = () => {
     }
   }, [file?.id, file?.type, file?.dataUrl]);
 
-  const pdfData = useMemo(() => {
-    const activeDataUrl = cachedPdfUrl || file?.dataUrl;
-    if (!activeDataUrl) return null;
-    setLoadError(null);
-    try {
-      if (activeDataUrl.startsWith('data:application/pdf;base64,')) {
-        const base64 = activeDataUrl.split('base64,')[1];
-        if (!base64) return null;
-        const raw = window.atob(base64);
-        const uint8Array = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++) uint8Array[i] = raw.charCodeAt(i);
-        return { data: uint8Array };
-      }
-      return activeDataUrl;
-    } catch (e) {
-      console.error('Error decoding PDF:', e);
-      setLoadError('Failed to decode PDF data');
-      return null;
-    }
-  }, [cachedPdfUrl, file?.dataUrl]);
+  const pdfFallback = loadError ? (
+    <div style={{ padding: 20, color: 'var(--danger)' }}>{loadError}</div>
+  ) : (
+    <div style={{ padding: 40, textAlign: 'center', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>Loading PDF…</div>
+  );
+  const pageAspect = basePageSize.height / basePageSize.width;
 
   const onDocumentLoadSuccess = useCallback(({ numPages: n }: { numPages: number }) => {
     setNumPages(n);
     setLoadError(null);
     setCurrentPage(1);
     setJumpPageInput('1');
-  }, []);
+  }, [setLoadError]);
 
   const onPageLoadSuccess = useCallback((page: any) => {
     if (page.pageNumber === 1) {
@@ -334,6 +445,18 @@ const DocumentViewer: React.FC = () => {
     if (!file || exportingPdf) return;
     setExportingPdf(true);
     try {
+      // Pages away from the viewport are not rendered (see LazyPdfPage). exportingPdf forces them all to render;
+      // wait until every page has drawn its canvas. This is the one place the whole document is in memory at
+      // once, so exporting a very large PDF on an iPad can still run out of memory.
+      const allRendered = () => {
+        const cards = document.querySelectorAll('.cl-pdf-page-card');
+        return cards.length > 0 && Array.from(cards).every((c) => c.querySelector('[data-rendered="true"]'));
+      };
+      const deadline = Date.now() + 120_000;
+      while (!allRendered() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+
       const pageCards = Array.from(document.querySelectorAll('.cl-pdf-page-card')) as HTMLElement[];
       if (pageCards.length === 0) return;
 
@@ -1141,11 +1264,8 @@ const DocumentViewer: React.FC = () => {
                 <Document
                   file={pdfData}
                   onLoadSuccess={onDocumentLoadSuccess}
-                  loading={
-                    <div style={{ padding: 40, textAlign: 'center', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>
-                      Loading PDF…
-                    </div>
-                  }
+                  onLoadError={(e) => setLoadError(`Could not open PDF: ${e.message}`)}
+                  loading={pdfFallback}
                 >
                   {Array.from(new Array(numPages || 0), (_, index) => {
                     const pageNum = index + 1;
@@ -1166,12 +1286,13 @@ const DocumentViewer: React.FC = () => {
                           overflow: 'hidden',
                         }}
                       >
-                        <Page
+                        <LazyPdfPage
                           pageNumber={pageNum}
                           width={computedPageWidth}
+                          aspect={pageAspect}
+                          scrollRootRef={scrollContainerRef}
+                          forceRender={exportingPdf}
                           onLoadSuccess={onPageLoadSuccess}
-                          renderTextLayer
-                          renderAnnotationLayer
                         />
                         {/* Page number badge */}
                         <div
@@ -1197,7 +1318,7 @@ const DocumentViewer: React.FC = () => {
                   })}
                 </Document>
               ) : (
-                <div style={{ padding: 20, color: 'var(--danger)' }}>{loadError || 'PDF unavailable'}</div>
+                pdfFallback
               )}
             </div>
 
@@ -1222,11 +1343,8 @@ const DocumentViewer: React.FC = () => {
               <Document
                 file={pdfData}
                 onLoadSuccess={onDocumentLoadSuccess}
-                loading={
-                  <div style={{ padding: 40, textAlign: 'center', color: 'var(--ink-2)', fontFamily: 'var(--font-sans)' }}>
-                    Loading PDF…
-                  </div>
-                }
+                onLoadError={(e) => setLoadError(`Could not open PDF: ${e.message}`)}
+                loading={pdfFallback}
               >
                 {pagePairs.map((pair, pairIdx) => (
                   <div
@@ -1256,12 +1374,13 @@ const DocumentViewer: React.FC = () => {
                           width: computedPageWidth,
                         }}
                       >
-                        <Page
+                        <LazyPdfPage
                           pageNumber={pageNum}
                           width={computedPageWidth}
+                          aspect={pageAspect}
+                          scrollRootRef={scrollContainerRef}
+                          forceRender={exportingPdf}
                           onLoadSuccess={onPageLoadSuccess}
-                          renderTextLayer
-                          renderAnnotationLayer
                         />
                         <div
                           style={{
@@ -1287,7 +1406,7 @@ const DocumentViewer: React.FC = () => {
                 ))}
               </Document>
             ) : (
-              <div style={{ padding: 20, color: 'var(--danger)' }}>{loadError || 'PDF unavailable'}</div>
+              pdfFallback
             )}
           </div>
         )}
