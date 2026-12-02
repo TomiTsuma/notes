@@ -10,6 +10,7 @@ import { uploadFileToNextcloud } from './services/nextcloud';
 // Dynamic Workspace Views
 import HomeDashboard from './components/Dashboard/HomeDashboard';
 import ProjectsSection from './components/Projects/ProjectsSection';
+import ReviewsView from './components/Reviews/ReviewsView';
 import KanbanBoard from './components/Kanban/KanbanBoard';
 import CalendarView from './components/Calendar/CalendarView';
 import NextcloudLibrary from './components/Nextcloud/NextcloudLibrary';
@@ -151,6 +152,8 @@ function App() {
         return ['Library', 'Papers'];
       case 'mindmap':
         return ['Workspace', 'Mind Map'];
+      case 'reviews':
+        return ['Library', 'Reviews'];
       case 'canvas':
       default:
         return [
@@ -174,6 +177,8 @@ function App() {
         return <NextcloudLibrary />;
       case 'mindmap':
         return <MindMapView />;
+      case 'reviews':
+        return <ReviewsView />;
       case 'canvas':
       default:
         return (

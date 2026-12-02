@@ -54,6 +54,7 @@ export function initSchema(db) {
     value TEXT NOT NULL
   );
 `);
+  initScreeningSchema(db);
 
   // Optimistic concurrency for the synced state: every successful write bumps `revision`; the browser
   // must present the revision it last saw (If-Match) and the MCP server writes through mutateState().
@@ -66,4 +67,180 @@ export function initSchema(db) {
       if (!/duplicate column name/i.test(String(err.message))) throw err;
     }
   }
+}
+
+/**
+ * Literature-review screening (see docs/design/021226-143000_scoping_review_screening_design.md).
+ * Kept out of the synced JSON state on purpose: thousands of records with abstracts, written by the
+ * browser, the CLI and MCP at the same time. One human reviewer: the decision lives on the record, and
+ * `decision_log` keeps the history. AI output only ever goes to `suggestions`, never to a decision.
+ */
+function initScreeningSchema(db) {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT,
+    title TEXT NOT NULL,
+    protocol TEXT NOT NULL DEFAULT '',
+    include_terms TEXT NOT NULL DEFAULT '[]',   -- JSON array, highlighted green while screening
+    exclude_terms TEXT NOT NULL DEFAULT '[]',   -- JSON array, highlighted red
+    criteria_version INTEGER NOT NULL DEFAULT 1,
+    allow_ai INTEGER NOT NULL DEFAULT 1,        -- per-review kill switch for MCP suggestions
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- Eligibility criteria. \`code\` (I1, E2, ...) is stable and never reused, so decisions and AI
+  -- suggestions can cite it even after the text is edited. Editing bumps reviews.criteria_version.
+  CREATE TABLE IF NOT EXISTS review_criteria (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('inclusion','exclusion')),
+    code TEXT NOT NULL,
+    text TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    retired INTEGER NOT NULL DEFAULT 0,        -- removed criteria are kept so their code is never reused
+    UNIQUE (review_id, code)
+  );
+
+  CREATE TABLE IF NOT EXISTS review_tags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id INTEGER NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    color TEXT,
+    UNIQUE (review_id, name)
+  );
+
+  -- One row per database search that was imported (the PRISMA "records identified" numbers).
+  CREATE TABLE IF NOT EXISTS review_searches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id INTEGER NOT NULL,
+    database TEXT NOT NULL,
+    query_text TEXT NOT NULL DEFAULT '',
+    query_confirmed INTEGER NOT NULL DEFAULT 0,
+    run_at TEXT,
+    reported_count INTEGER,
+    retrieved_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'ok',
+    error TEXT,
+    source_file TEXT,
+    file_sha256 TEXT,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (review_id, file_sha256)
+  );
+
+  CREATE TABLE IF NOT EXISTS review_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id INTEGER NOT NULL,
+    search_id INTEGER,
+    source TEXT,                 -- database this row came from (per row, e.g. OpenAlex vs Europe PMC)
+    source_id TEXT,
+    doi TEXT,                    -- normalised: lower case, no URL prefix
+    title TEXT NOT NULL,
+    authors TEXT NOT NULL DEFAULT '',
+    year INTEGER,
+    venue TEXT NOT NULL DEFAULT '',
+    abstract TEXT NOT NULL DEFAULT '',
+    keywords TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    norm_title TEXT NOT NULL DEFAULT '',
+    dup_of INTEGER,              -- canonical record id when merged; the row is kept for PRISMA counts
+    dup_reason TEXT,             -- 'doi' | 'title'
+    decision TEXT CHECK (decision IN ('keep','drop','maybe')),   -- NULL = undecided
+    decision_reason TEXT NOT NULL DEFAULT '',
+    decision_at TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_rr_review ON review_records (review_id, dup_of, decision);
+  CREATE INDEX IF NOT EXISTS idx_rr_doi ON review_records (review_id, doi);
+  CREATE INDEX IF NOT EXISTS idx_rr_title ON review_records (review_id, norm_title);
+
+  CREATE TABLE IF NOT EXISTS review_record_tags (
+    record_id INTEGER NOT NULL,
+    tag_id INTEGER NOT NULL,
+    PRIMARY KEY (record_id, tag_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_rrt_tag ON review_record_tags (tag_id);
+
+  CREATE TABLE IF NOT EXISTS decision_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id INTEGER NOT NULL,
+    decision TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- AI output (Claude Desktop through MCP, or a ranker). Never counted as a decision.
+  CREATE TABLE IF NOT EXISTS review_suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id INTEGER NOT NULL,
+    record_id INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('keep','drop','maybe')),
+    criteria_json TEXT NOT NULL DEFAULT '[]',   -- [{code, met: yes|no|unclear}]
+    rationale TEXT NOT NULL DEFAULT '',
+    confidence REAL,
+    criteria_version INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (record_id, source)
+  );
+  CREATE INDEX IF NOT EXISTS idx_rs_review ON review_suggestions (review_id, record_id);
+
+  -- Priority ranking (TF-IDF + logistic regression trained on the human's keep/drop decisions). Ordering aid only.
+  CREATE TABLE IF NOT EXISTS review_rank (
+    record_id INTEGER PRIMARY KEY,
+    review_id INTEGER NOT NULL,
+    score REAL NOT NULL,
+    computed_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_rank_review ON review_rank (review_id, score);
+
+  -- Data charting (the scoping-review extraction table): the fields are the columns, one row per included record.
+  CREATE TABLE IF NOT EXISTS charting_fields (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text','select')),
+    options_json TEXT NOT NULL DEFAULT '[]',
+    position INTEGER NOT NULL DEFAULT 0,
+    retired INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS charting_values (
+    record_id INTEGER NOT NULL,
+    field_id INTEGER NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '',          -- quoted text the value is based on (AI drafts)
+    source TEXT NOT NULL DEFAULT 'human',       -- 'human' | 'ai-draft' (a draft counts as unconfirmed)
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (record_id, field_id)
+  );
+
+  -- Pairs the researcher has said are NOT duplicates, so they are not proposed again.
+  CREATE TABLE IF NOT EXISTS review_dup_dismissed (
+    review_id INTEGER NOT NULL,
+    a INTEGER NOT NULL,
+    b INTEGER NOT NULL,
+    PRIMARY KEY (review_id, a, b)
+  );
+  `);
+
+  // Columns added after the first version of the screening schema (guarded so existing databases upgrade).
+  const addColumn = (table, col, ddl) => {
+    const have = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (have.includes(col)) return;
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+    } catch (err) {
+      if (!/duplicate column name/i.test(String(err.message))) throw err;
+    }
+  };
+  addColumn('review_records', 'ft_decision', "TEXT CHECK (ft_decision IN ('keep','drop','maybe'))"); // full-text stage
+  addColumn('review_records', 'ft_reason', "TEXT NOT NULL DEFAULT ''");
+  addColumn('review_records', 'ft_at', 'TEXT');
+  addColumn('review_records', 'pdf_file_id', 'TEXT'); // id of a Chlio file (the app's own PDF library)
+  addColumn('reviews', 'rank_info', "TEXT NOT NULL DEFAULT '{}'");
+  addColumn('reviews', 'checklist_json', "TEXT NOT NULL DEFAULT '{}'");
 }

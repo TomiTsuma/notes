@@ -26,6 +26,8 @@ COPY --from=builder /app/dist ./dist
 COPY server/*.js ./server/
 # MCP server (server/mcp/*.js). The tests in server/test are deliberately not shipped.
 COPY server/mcp ./server/mcp
+# Literature-review screening service, REST routes and parsers (server/screening/*.js), imported by index.js and the MCP tools.
+COPY server/screening ./server/screening
 
 ENV CLIO_DATA_DIR=/data
 ENV CLIO_DIST_DIR=/app/dist

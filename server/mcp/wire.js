@@ -4,7 +4,8 @@
  *   - inside the API process (server/index.js, when MCP_UPSTREAM is not set), and
  *   - as its own service/container (server/mcp-server.js).
  */
-import { loadStatePayload, mutateState } from '../db.js';
+import { db, loadStatePayload, mutateState } from '../db.js';
+import { createScreeningService } from '../screening/service.js';
 import { getJiraIssues, createJiraIssue, transitionJiraIssue, addJiraComment } from '../jira.js';
 import { createGoogleCalendarEvent } from '../googleCalendar.js';
 import { createMcpHandler } from './handler.js';
@@ -13,6 +14,7 @@ export function buildMcpHandler() {
   return createMcpHandler({
     store: { read: () => loadStatePayload() || {}, mutate: mutateState },
     deps: {
+      screening: createScreeningService(db),
       createGoogleEvent: (e) => createGoogleCalendarEvent(e),
       jira: {
         getIssues: () => getJiraIssues(),

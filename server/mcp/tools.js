@@ -11,6 +11,7 @@
  */
 import crypto from 'node:crypto';
 import { z } from 'zod';
+import { registerScreeningTools } from './screening.js';
 import {
   TONES,
   NODE_TYPES,
@@ -28,7 +29,9 @@ import {
   newEdgeId,
 } from './mindmap.js';
 
-export const GROUPS = ['mindmaps', 'planner', 'notes', 'papers', 'jira', 'search'];
+export const GROUPS = ['mindmaps', 'planner', 'notes', 'papers', 'jira', 'search', 'screening', 'charting'];
+/** Groups a client gets when it does not pick any. `screening` is opt-in (/mcp?groups=screening) to keep the default schema small. */
+export const DEFAULT_GROUPS = GROUPS.filter((g) => g !== 'screening' && g !== 'charting');
 
 class UserError extends Error {}
 
@@ -656,6 +659,9 @@ export function registerTools(server, { scope, groups, store, deps = {} }) {
     const out = hits.slice(0, limit || 25);
     return text(out.length ? `${hits.length} match(es)${hits.length > out.length ? `, showing ${out.length}` : ''}:\n${out.map((h) => `- ${h}`).join('\n')}` : `Nothing in Chlio matches "${query}".`);
   });
+
+  // ============================================================================================= screening
+  if (deps.screening) registerScreeningTools({ tool, z, text, UserError, svc: deps.screening });
 }
 
 export { MAX_NODES_PER_CALL };

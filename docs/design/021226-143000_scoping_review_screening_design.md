@@ -1,6 +1,54 @@
 # Scoping-review screening in Chlio (Rayyan-style), with Claude Desktop via MCP
 
-Status: **proposed, nothing implemented** · Date: 2026-12-02 · Owner: Chlio maintainer
+Status: **partly implemented, see section 0** · Date: 2026-12-02 · Owner: Chlio maintainer
+
+## 0. Scope decisions made on 2026-12-02 (these supersede the sections they conflict with)
+
+The owner reviewed the design and decided the following. Where this section disagrees with sections 5-9,
+**this section wins**; the later sections are kept for the reasoning and for a possible future multi-reviewer mode.
+
+1. **One human reviewer.** No second reviewer, blinding, conflict view or tie-breaker (sections 5.3, phase 4
+   are dropped). A decision is stored on the record; `decision_log` keeps the history.
+2. **Decision vocabulary is `keep` / `drop` / `maybe`** (not include/exclude). A drop may carry a reason:
+   an exclusion criterion code (E1..) or free text. Reasons feed the PRISMA "excluded, with reasons" tally.
+3. **Per record: tags, notes and the decision.** Tags are a per-review list the researcher creates
+   (name + colour), assigned per record; notes are free text and searchable.
+4. **Eligibility criteria are entered in the UI or through MCP** (not imported). Each has a stable code
+   (I1.. inclusion, E1.. exclusion), is never reused after removal (soft-retired), and every edit bumps
+   `criteria_version`, which marks earlier AI suggestions stale. Overrides section 6.1 "criteria are
+   read-only over MCP": Claude Desktop may add/update/remove criteria via `screening_criteria`.
+5. **Claude Desktop still only suggests.** It cannot set a decision (no such tool exists). The human accepts a
+   suggestion in the UI, which writes the decision.
+6. **Final MCP tool set (10, group `screening`, opt-in):** `screening_reviews`, `screening_create_review`,
+   `screening_get_review`, `screening_criteria`, `screening_next`, `screening_get_record`,
+   `screening_search`, `screening_suggest`, `screening_tag`, `screening_stats`.
+7. **Simplified schema** (see `server/schema.js`, `initScreeningSchema`): `reviews`, `review_criteria`,
+   `review_tags`, `review_record_tags`, `review_searches`, `review_records` (decision, reason, notes on the
+   row), `decision_log`, `review_suggestions`. No `reviewers`, `charting_*` tables yet.
+8. **Dedup rule as implemented:** same normalised DOI, else same normalised title (>= 15 characters) with
+   years within 1 (or either missing). Merged rows are kept (`dup_of`, `dup_reason`) and can be un-merged.
+   Fuzzy (non-exact) title matching is not implemented.
+
+9. **Stage 2 additions (also 2026-12-02).**
+   - Dedup: besides the exact rule above, `findDuplicateCandidates` proposes near-duplicates (token Jaccard
+     >= 0.8 on normalised titles, years within 1, different DOIs); the researcher merges or dismisses each pair.
+   - Ranking: TF-IDF + L2 logistic regression trained on the researcher's keep/drop decisions, cross-validated
+     AUC reported, ordering only (never hides or decides). Needs 5 keeps and 5 drops.
+   - Full-text stage: a second keep/drop/maybe decision (with reason) for abstract-keeps, a link to a PDF in
+     Chlio's library, and its own PRISMA "eligibility" counts.
+   - Data charting: researcher-defined fields (text or select), one row per included record. Claude Desktop may
+     propose values only as `ai-draft` with a quoted evidence passage; they never overwrite a human value and
+     stay marked until confirmed. New opt-in MCP group `charting` (`charting_form`, `charting_fields`,
+     `charting_next`, `charting_submit`); `screening_next` gained `order=rank`; `screening_prisma_diagram`
+     returns the diagram.
+   - Reporting: PRISMA-ScR flow diagram as SVG (`GET /api/reviews/:id/prisma.svg`, Report tab, MCP), the
+     22-item PRISMA-ScR checklist (auto-detected where possible, manual otherwise) and a methods-text draft
+     that flags unconfirmed queries, the single-reviewer limitation, AI use and unconfirmed drafts.
+
+Status: everything above is implemented and covered by tests (112 passing in the image), except that the new
+UI has not been exercised in a real browser. Not done: second reviewer/blinding (dropped by decision 1),
+checklist wording verified against the official PRISMA-ScR text (paraphrased from memory).
+See `docs/changelog/021226-*_screening_implementation_changelog.md`.
 
 ## 1. Goal
 
