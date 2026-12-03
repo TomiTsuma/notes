@@ -1,0 +1,83 @@
+{
+ "name": "Briefings in Bioinformatics (journal template)",
+ "paperType": "journal article",
+ "venue": "Briefings in Bioinformatics",
+ "citationStyle": "OUP SCIMED, numbered in order of first citation",
+ "tree": [
+  {
+   "title": "Abstract",
+   "guidance": "A short, stand-alone abstract stating the aims and subject matter of the article. No citations, equations or undefined abbreviations.\nBIB sets no abstract word count on its instructions page; aim for roughly 150–250 words, matching recent papers in the journal.\nKeywords: keyword one; keyword two; keyword three; keyword four; keyword five; keyword six\nUp to 6 keywords.",
+   "children": []
+  },
+  {
+   "title": "Introduction",
+   "guidance": "Body text. Set the context, state the gap this article addresses, and say clearly what the article contributes. Cite references in numerical order of first appearance with square brackets, e.g. [1], [2, 3] or [4–6].",
+   "children": []
+  },
+  {
+   "title": "Methods",
+   "guidance": "For Problem solving protocols and Case studies. If any AI tool was used in the work or writing, disclose it here or in the Acknowledgements, and in the cover letter.",
+   "children": []
+  },
+  {
+   "title": "Discussion",
+   "guidance": "",
+   "children": []
+  },
+  {
+   "title": "Conclusion",
+   "guidance": "",
+   "children": []
+  },
+  {
+   "title": "Key Points",
+   "guidance": "3–5 brief sentences. BIB prints these at the end of the article, so each must stand on its own.",
+   "children": []
+  },
+  {
+   "title": "Acknowledgements",
+   "guidance": "Thank contributors who do not meet authorship criteria. Disclose any AI-tool use here if it is not in the Methods.",
+   "children": []
+  },
+  {
+   "title": "Funding",
+   "guidance": "This work was supported by the Full Name of Funding Agency [grant number xxxx, grant number yyyy]; the Full Name of Second Agency [grant number zzzz]; and the Full Name of Third Agency [grant number wwww].\nSeparate subheading after Acknowledgements. Use full agency names, not acronyms. Grant numbers in square brackets; commas between grants, semicolons between agencies, 'and' before the last agency. If none: 'This work received no specific funding.'",
+   "children": []
+  },
+  {
+   "title": "Conflict of interest",
+   "guidance": "The authors declare no conflict of interest.",
+   "children": []
+  },
+  {
+   "title": "Data availability",
+   "guidance": "The data underlying this article are available in [repository name] at https://doi.org/xx.xxxx/xxxx. Code is available at [URL / DOI].\nRequired. Use repositories that issue DOIs, and cite the datasets in the reference list.",
+   "children": []
+  },
+  {
+   "title": "References",
+   "guidance": "Numbered in order of first citation (OUP SCIMED style; CSE conventions). Check the latest BIB papers for the exact punctuation; with Zotero/EndNote/Mendeley choose the 'Briefings in Bioinformatics' style. List accepted but unpublished work as 'in press'.",
+   "children": []
+  },
+  {
+   "title": "Author biographies",
+   "guidance": "About 30 words per author, including organisation. One paragraph per author.",
+   "children": []
+  },
+  {
+   "title": "Figure legends",
+   "guidance": "Figures are uploaded as separate files (TIFF/EPS/PDF, 300 dpi or more), numbered in order. Legends must be understandable without the main text and define every abbreviation and symbol. Alt text is required for every figure, directly under the caption, starting 'Alt text:'.",
+   "children": []
+  },
+  {
+   "title": "Tables",
+   "guidance": "Tables can also go in a separate Word/Excel file. Short column headings with units; right-align numbers or align them on the decimal point; footnotes directly under the table.",
+   "children": []
+  },
+  {
+   "title": "Graphical abstract (optional)",
+   "guidance": "Separate file named 'graphical_abstract'. One landscape image, 5:2 aspect ratio, at least 127 × 50 mm, TIF/EPS/editable PDF (or MP4), 300–600 dpi, sans-serif text 12–16 pt, no caption. Delete this heading if not used.",
+   "children": []
+  }
+ ]
+}

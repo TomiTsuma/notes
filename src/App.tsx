@@ -11,6 +11,7 @@ import { uploadFileToNextcloud } from './services/nextcloud';
 import HomeDashboard from './components/Dashboard/HomeDashboard';
 import ProjectsSection from './components/Projects/ProjectsSection';
 import ReviewsView from './components/Reviews/ReviewsView';
+import WritingView from './components/Writing/WritingView';
 import KanbanBoard from './components/Kanban/KanbanBoard';
 import CalendarView from './components/Calendar/CalendarView';
 import NextcloudLibrary from './components/Nextcloud/NextcloudLibrary';
@@ -154,6 +155,8 @@ function App() {
         return ['Workspace', 'Mind Map'];
       case 'reviews':
         return ['Library', 'Reviews'];
+      case 'writing':
+        return ['Library', 'Paper planner'];
       case 'canvas':
       default:
         return [
@@ -179,6 +182,8 @@ function App() {
         return <MindMapView />;
       case 'reviews':
         return <ReviewsView />;
+      case 'writing':
+        return <WritingView />;
       case 'canvas':
       default:
         return (

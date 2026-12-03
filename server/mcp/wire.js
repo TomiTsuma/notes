@@ -6,6 +6,7 @@
  */
 import { db, loadStatePayload, mutateState } from '../db.js';
 import { createScreeningService } from '../screening/service.js';
+import { createWritingService } from '../writing/service.js';
 import { getJiraIssues, createJiraIssue, transitionJiraIssue, addJiraComment } from '../jira.js';
 import { createGoogleCalendarEvent } from '../googleCalendar.js';
 import { createMcpHandler } from './handler.js';
@@ -15,6 +16,7 @@ export function buildMcpHandler() {
     store: { read: () => loadStatePayload() || {}, mutate: mutateState },
     deps: {
       screening: createScreeningService(db),
+      writing: createWritingService(db),
       createGoogleEvent: (e) => createGoogleCalendarEvent(e),
       jira: {
         getIssues: () => getJiraIssues(),

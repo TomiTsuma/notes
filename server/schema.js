@@ -55,6 +55,7 @@ export function initSchema(db) {
   );
 `);
   initScreeningSchema(db);
+  initWritingSchema(db);
 
   // Optimistic concurrency for the synced state: every successful write bumps `revision`; the browser
   // must present the revision it last saw (If-Match) and the MCP server writes through mutateState().
@@ -67,6 +68,77 @@ export function initSchema(db) {
       if (!/duplicate column name/i.test(String(err.message))) throw err;
     }
   }
+}
+
+/**
+ * Paper writing planner (server/writing/service.js). A paper is a tree of sections; sections hold paragraph plans,
+ * paragraphs hold sentence plans (writing_units.parent_id); citations hang off a section or a unit.
+ */
+function initWritingSchema(db) {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS writing_docs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    project_id TEXT,
+    review_id INTEGER,
+    template_name TEXT NOT NULL DEFAULT '',
+    paper_type TEXT NOT NULL DEFAULT '',
+    venue TEXT NOT NULL DEFAULT '',
+    audience TEXT NOT NULL DEFAULT '',
+    thesis TEXT NOT NULL DEFAULT '',
+    word_target INTEGER,
+    citation_style TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS writing_sections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id INTEGER NOT NULL,
+    parent_id INTEGER,
+    position INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT '',
+    guidance TEXT NOT NULL DEFAULT '',
+    word_target INTEGER,
+    status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned','drafting','done')),
+    notes TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS idx_ws_doc ON writing_sections (doc_id, parent_id, position);
+  CREATE TABLE IF NOT EXISTS writing_units (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id INTEGER NOT NULL,
+    section_id INTEGER NOT NULL,
+    parent_id INTEGER,                         -- the paragraph a sentence belongs to
+    level TEXT NOT NULL CHECK (level IN ('paragraph','sentence')),
+    position INTEGER NOT NULL DEFAULT 0,
+    role TEXT,
+    point TEXT NOT NULL DEFAULT '',            -- what it must establish
+    text TEXT NOT NULL DEFAULT '',             -- draft prose, if any
+    evidence TEXT NOT NULL DEFAULT '',         -- what evidence it needs
+    status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned','drafting','done'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_wu_section ON writing_units (section_id, level, parent_id, position);
+  CREATE TABLE IF NOT EXISTS writing_citations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id INTEGER NOT NULL,
+    unit_id INTEGER,
+    section_id INTEGER,
+    kind TEXT NOT NULL,                        -- reading | record | zotero | doi | other
+    ref TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    supports TEXT NOT NULL DEFAULT '',         -- which claim the source backs
+    status TEXT NOT NULL DEFAULT 'cited' CHECK (status IN ('cited','needed'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_wc_unit ON writing_citations (unit_id);
+  CREATE TABLE IF NOT EXISTS writing_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    tree_json TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  `);
 }
 
 /**

@@ -426,6 +426,7 @@ export const VIEWS = [
   { id: 'projects', label: 'Project Hub', icon: 'hub' },
   { id: 'nextcloud', label: 'Library', icon: 'cloud' },
   { id: 'reviews', label: 'Literature Reviews', icon: 'list' },
+  { id: 'writing', label: 'Paper Planner', icon: 'pencil' },
   { id: 'mindmap', label: 'Mind Map', icon: 'mindmap' },
   { id: 'kanban', label: 'Kanban Board', icon: 'kanban' },
   { id: 'calendar', label: 'Calendar', icon: 'calendar' },

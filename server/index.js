@@ -18,6 +18,8 @@ import { db, deleteFileBlob, getStateRevision } from './db.js';
 import { buildMcpHandler } from './mcp/wire.js';
 import { createScreeningService } from './screening/service.js';
 import { createScreeningRouter } from './screening/routes.js';
+import { createWritingService } from './writing/service.js';
+import { createWritingRouter } from './writing/routes.js';
 import { createMcpProxy } from './mcpProxy.js';
 import { createAuth, createGoogleClient, parseAllowedEmails } from './auth.js';
 import {
@@ -109,6 +111,8 @@ app.use(express.json({ limit: '50mb' }));
 
 // Literature-review screening (records, decisions, tags, criteria). The MCP tools use the same service.
 app.use('/api', createScreeningRouter(createScreeningService(db)));
+// Paper writing planner (sections, paragraph and sentence plans, citations). The MCP tools use the same service.
+app.use('/api', createWritingRouter(createWritingService(db)));
 
 // Public liveness probe. It must not reveal internal addresses (it used to return the Ollama URL).
 app.get('/api/health', (_req, res) => {

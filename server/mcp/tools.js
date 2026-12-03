@@ -12,6 +12,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { registerScreeningTools } from './screening.js';
+import { registerWritingTools } from './writing.js';
 import {
   TONES,
   NODE_TYPES,
@@ -29,9 +30,9 @@ import {
   newEdgeId,
 } from './mindmap.js';
 
-export const GROUPS = ['mindmaps', 'planner', 'notes', 'papers', 'jira', 'search', 'screening', 'charting'];
+export const GROUPS = ['mindmaps', 'planner', 'notes', 'papers', 'jira', 'search', 'screening', 'charting', 'writing'];
 /** Groups a client gets when it does not pick any. `screening` is opt-in (/mcp?groups=screening) to keep the default schema small. */
-export const DEFAULT_GROUPS = GROUPS.filter((g) => g !== 'screening' && g !== 'charting');
+export const DEFAULT_GROUPS = GROUPS.filter((g) => g !== 'screening' && g !== 'charting' && g !== 'writing');
 
 class UserError extends Error {}
 
@@ -662,6 +663,7 @@ export function registerTools(server, { scope, groups, store, deps = {} }) {
 
   // ============================================================================================= screening
   if (deps.screening) registerScreeningTools({ tool, z, text, UserError, svc: deps.screening });
+  if (deps.writing) registerWritingTools({ tool, z, text, UserError, svc: deps.writing });
 }
 
 export { MAX_NODES_PER_CALL };

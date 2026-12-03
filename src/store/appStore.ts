@@ -254,7 +254,7 @@ export interface AppState {
   isRecording: boolean;
   showRightPanel: boolean;
 
-  activeView: 'home' | 'projects' | 'kanban' | 'calendar' | 'canvas' | 'nextcloud' | 'mindmap' | 'reviews';
+  activeView: 'home' | 'projects' | 'kanban' | 'calendar' | 'canvas' | 'nextcloud' | 'mindmap' | 'reviews' | 'writing';
   selectedProjectId: string | null;
   currentBackground: string;
   theme: 'light' | 'dark';
@@ -331,7 +331,7 @@ export interface AppState {
   setSmartNoteStatus: (docId: string, section: string, status: 'idle' | 'loading' | 'done' | 'error', content?: string) => void;
 
   // New Productivity Actions
-  setActiveView: (view: 'home' | 'projects' | 'kanban' | 'calendar' | 'canvas' | 'nextcloud' | 'mindmap' | 'reviews') => void;
+  setActiveView: (view: 'home' | 'projects' | 'kanban' | 'calendar' | 'canvas' | 'nextcloud' | 'mindmap' | 'reviews' | 'writing') => void;
   setActiveMindMapId: (id: string | null) => void;
   addMindMapBoard: (board: MindMapBoard) => void;
   updateMindMapBoard: (id: string, updated: Partial<MindMapBoard>) => void;
