@@ -370,7 +370,7 @@ test('MCP: screening is opt-in; read-only tokens only see read tools; schema sta
   const all = await connect(rw(), '?groups=screening');
   const tools = (await all.listTools()).tools;
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'screening_add_records', 'screening_create_review', 'screening_criteria', 'screening_get_record', 'screening_get_review', 'screening_import_file', 'screening_next',
+    'screening_add_records', 'screening_create_review', 'screening_create_tags', 'screening_criteria', 'screening_get_record', 'screening_get_review', 'screening_import_file', 'screening_link_project', 'screening_next',
     'screening_prisma_diagram', 'screening_reviews', 'screening_search', 'screening_stats', 'screening_suggest', 'screening_tag',
   ]);
   // rough token budget for the schemas (4 chars per token)
@@ -464,7 +464,7 @@ test('MCP: Claude sets criteria, reads a batch, submits suggestions; the human d
   assert.match(text(await call(c, 'screening_next', { review_id: rid, only: 'stale' })), /record\(s\) remain/);
 
   // tags
-  assert.match(text(await call(c, 'screening_tag', { review_id: rid, tag: 'docking', add_to: [ids[1]] })), /added to 1/);
+  assert.match(text(await call(c, 'screening_tag', { review_id: rid, assignments: [{ record_ids: [ids[1]], add: ['docking'] }] })), /1 tag\(s\) added.*New tags created: docking/);
   assert.match(text(await call(c, 'screening_search', { review_id: rid, tag: 'docking' })), /1 match/);
 });
 

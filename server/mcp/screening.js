@@ -4,7 +4,8 @@
  * What Claude can and cannot do here:
  *  - It reads records and the eligibility criteria, and writes SUGGESTIONS (screening_suggest). It cannot set
  *    the human's keep/drop/maybe decision. The researcher accepts or overrides each suggestion in the UI.
- *  - It may write criteria and tags, because the researcher asked for those to be manageable from here.
+ *  - It may write criteria and tags, and link a project so its reading list feeds the review, because the researcher
+ *    asked for those to be manageable from here.
  *  - It may add records (one by one or as an export file). Such searches are marked as entered through MCP, their
  *    query is never marked confirmed, and the methods text asks the researcher to verify them.
  *  - Record text (titles, abstracts) comes from third-party databases, so it is escaped and wrapped in
@@ -38,6 +39,10 @@ function recordBlock(r, { abstract = true } = {}) {
 
 const countsLine = (c) => `${c.unique} unique records (${c.duplicates} duplicates merged) · keep ${c.keep} · drop ${c.drop} · maybe ${c.maybe} · undecided ${c.undecided}`;
 
+const readingLine = (r) => (r.reading
+  ? ` Linked project: ${r.reading.projectName ?? '(deleted project)'} (reading list: ${r.reading.onList} paper(s), ${r.reading.synced} synced${r.reading.noLongerOnList ? `, ${r.reading.noLongerOnList} synced earlier and no longer listed` : ''}).`
+  : '');
+
 export function registerScreeningTools({ tool, z, text, UserError, svc }) {
   /** Service errors become plain tool errors the model can read and act on. */
   const run = (fn) => async (args) => {
@@ -63,10 +68,25 @@ export function registerScreeningTools({ tool, z, text, UserError, svc }) {
   tool(G, 'screening_create_review', {
     title: 'Create a literature review', write: true,
     description: 'Create an empty review. Add records with screening_add_records or screening_import_file (or in the Chlio app), and criteria with screening_criteria.',
-    input: { title: z.string().min(1).max(200), protocol: z.string().max(5000).optional().describe('Research question / scope, e.g. population-concept-context') },
-  }, run(async ({ title, protocol }) => {
-    const r = svc.createReview({ title, protocol });
-    return text(`Created review "${r.title}" [${r.id}]. Add eligibility criteria with screening_criteria.`);
+    input: {
+      title: z.string().min(1).max(200),
+      protocol: z.string().max(5000).optional().describe('Research question / scope, e.g. population-concept-context'),
+      project: z.string().max(200).optional().describe('Project name or id whose reading list should feed this review'),
+    },
+  }, run(async ({ title, protocol, project }) => {
+    const r = svc.createReview({ title, protocol, projectId: project });
+    return text(`Created review "${r.title}" [${r.id}].${readingLine(r)} Add eligibility criteria with screening_criteria.`);
+  }));
+
+  tool(G, 'screening_link_project', {
+    title: 'Link a project reading list to a review', write: true,
+    description: 'Link a review to a project: papers on the project\'s reading list are added to the review now and automatically from then on. Removing a paper from the list keeps its record. unlink=true stops the sync. One project per review. Only when the user asked.',
+    input: { review_id: REVIEW, project: z.string().max(200).optional().describe('Project name or id'), unlink: z.boolean().optional() },
+  }, run(async ({ review_id, project, unlink }) => {
+    if (!unlink && !project) throw new UserError('Give a project (name or id), or unlink=true.');
+    const s = svc.linkProject(review_id, unlink ? null : project);
+    if (unlink) return text('Unlinked. Records already synced stay in the review.');
+    return text(`Linked.${readingLine(svc.getReview(review_id))} Now added ${s.added} record(s) (${s.duplicates} merged as duplicates), updated ${s.updated}.`);
   }));
 
   tool(G, 'screening_get_review', {
@@ -80,6 +100,7 @@ export function registerScreeningTools({ tool, z, text, UserError, svc }) {
     const out = [
       `Review [${r.id}] ${r.title} · criteria version ${r.criteriaVersion} · AI suggestions ${r.allowAi ? 'allowed' : 'DISABLED'}`,
       r.protocol ? `Protocol: ${r.protocol}` : 'Protocol: (not written)',
+      readingLine(r).trim(),
       '',
       inc.length ? `Inclusion criteria (keep only if ALL are met):\n${inc.map((c) => `  ${c.code}: ${c.text}`).join('\n')}` : 'Inclusion criteria: none set yet.',
       exc.length ? `Exclusion criteria (drop if ANY is met):\n${exc.map((c) => `  ${c.code}: ${c.text}`).join('\n')}` : 'Exclusion criteria: none set yet.',
@@ -224,18 +245,33 @@ export function registerScreeningTools({ tool, z, text, UserError, svc }) {
     return text(`Saved ${out.saved} suggestion(s). They appear in Chlio as AI suggestions for the user to accept or override.${bad}`);
   }));
 
+  const TAG_NAME = z.string().trim().min(1).max(60);
+
+  tool(G, 'screening_create_tags', {
+    title: 'Create a list of tags', write: true,
+    description: 'Create several tags for a review in one call. Tags are the researcher\'s own categories (e.g. "diffusion", "benchmark"). Existing names are skipped. Only when asked.',
+    input: { review_id: REVIEW, tags: z.array(z.object({ name: TAG_NAME, color: z.enum(['rose', 'sky', 'sage', 'amber', 'lilac', 'stone']).optional() })).min(1).max(50) },
+  }, run(async ({ review_id, tags }) => {
+    const r = svc.createTags(review_id, tags);
+    const all = svc.getReview(review_id).tags.map((t) => t.name).join(', ');
+    return text(`Created ${r.created.length}${r.created.length ? `: ${r.created.join(', ')}` : ''}.${r.existing.length ? ` Already existed: ${r.existing.join(', ')}.` : ''}\nTags in this review: ${all}`);
+  }));
+
   tool(G, 'screening_tag', {
-    title: 'Tag records', write: true,
-    description: 'Create a tag (if new) and add it to, or remove it from, records. Tags are the researcher\'s own categories (e.g. "diffusion", "benchmark", "review paper"); only tag when asked.',
-    input: { review_id: REVIEW, tag: z.string().min(1).max(60), add_to: z.array(z.number().int()).max(50).optional(), remove_from: z.array(z.number().int()).max(50).optional() },
-  }, run(async ({ review_id, tag, add_to = [], remove_from = [] }) => {
-    svc.getReview(review_id);
-    const t = svc.createTag(review_id, { name: tag });
-    let added = 0;
-    let removed = 0;
-    for (const id of add_to) { svc.setRecordTags(id, { add: [t.id] }); added++; }
-    for (const id of remove_from) { svc.setRecordTags(id, { remove: [t.id] }); removed++; }
-    return text(`Tag "${t.name}" [${t.id}]: added to ${added}, removed from ${removed} record(s).`);
+    title: 'Assign tags to records', write: true,
+    description: 'Add or remove tags on records, in one call for many records with different tags. Check the existing tags (screening_get_review) first and reuse them. Unknown names in "add" are created unless create_missing=false. All or nothing. Only tag when asked.',
+    input: {
+      review_id: REVIEW,
+      assignments: z.array(z.object({
+        record_ids: z.array(z.number().int()).min(1).max(50),
+        add: z.array(TAG_NAME).max(20).optional(),
+        remove: z.array(TAG_NAME).max(20).optional(),
+      })).min(1).max(50),
+      create_missing: z.boolean().optional().describe('Default true; false = only existing tags'),
+    },
+  }, run(async ({ review_id, assignments, create_missing }) => {
+    const r = svc.assignTags(review_id, assignments.map((a) => ({ recordIds: a.record_ids, add: a.add, remove: a.remove })), { createMissing: create_missing ?? true });
+    return text(`Updated ${r.records} record(s): ${r.added} tag(s) added, ${r.removed} removed.${r.created.length ? ` New tags created: ${r.created.join(', ')}.` : ''}`);
   }));
 
   tool(G, 'screening_stats', {

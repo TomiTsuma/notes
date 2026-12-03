@@ -137,6 +137,8 @@ export function createReport({ db, requireReview, stats, listSearches, listCrite
         out.push(`**[CHECK: records for ${names} were entered through an AI assistant. Verify them against the original source or export.]**`);
         warnings.push(`Records entered through an AI assistant: ${names}.`);
       }
+      const synced = searches.filter((x) => x.via === 'sync');
+      if (synced.length) warnings.push(`Records synced from a project reading list (${synced.map((x) => x.database).join(', ')}): check how they were found and their bibliographic details.`);
       const bad = databases.filter((x) => !x.queryText || !x.queryConfirmed);
       if (bad.length) {
         const names = bad.map((x) => x.database).join(', ');

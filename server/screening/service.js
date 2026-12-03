@@ -16,6 +16,7 @@ import { createRanking } from './rankingService.js';
 import { createCharting } from './charting.js';
 import { createDedupe } from './dedupe.js';
 import { createReport } from './report.js';
+import { createReadingSync } from './readingSync.js';
 
 export class ServiceError extends Error {
   constructor(message, status = 400) {
@@ -27,6 +28,7 @@ export class ServiceError extends Error {
 export const DECISIONS = ['keep', 'drop', 'maybe'];
 const VIEWS = ['all', 'undecided', 'keep', 'drop', 'maybe', 'duplicates', 'ft-todo', 'ft-keep', 'ft-maybe', 'ft-drop'];
 const MAX_PAGE = 200;
+const TAG_COLORS = ['rose', 'sky', 'sage', 'amber', 'lilac', 'stone'];
 
 const nowIso = () => new Date().toISOString();
 const asArray = (json) => {
@@ -71,7 +73,9 @@ export function createScreeningService(db) {
   function createReview({ title, projectId = null, protocol = '' }) {
     const t = String(title || '').trim();
     if (!t) throw new ServiceError('A review needs a title.');
-    const id = db.prepare('INSERT INTO reviews (title, project_id, protocol) VALUES (?, ?, ?)').run(t, projectId, String(protocol)).lastInsertRowid;
+    const project = projectId ? reading.findProject(projectId).id : null; // fail before anything is created
+    const id = db.prepare('INSERT INTO reviews (title, protocol) VALUES (?, ?)').run(t, String(protocol)).lastInsertRowid;
+    if (project) reading.linkProject(id, project);
     return getReview(id);
   }
 
@@ -83,11 +87,11 @@ export function createScreeningService(db) {
       include_terms: patch.includeTerms !== undefined ? JSON.stringify(cleanTerms(patch.includeTerms)) : r.include_terms,
       exclude_terms: patch.excludeTerms !== undefined ? JSON.stringify(cleanTerms(patch.excludeTerms)) : r.exclude_terms,
       allow_ai: patch.allowAi !== undefined ? (patch.allowAi ? 1 : 0) : r.allow_ai,
-      project_id: patch.projectId !== undefined ? patch.projectId : r.project_id,
     };
+    if (patch.projectId !== undefined) reading.linkProject(r.id, patch.projectId);
     db.prepare(
       `UPDATE reviews SET title=@title, protocol=@protocol, include_terms=@include_terms, exclude_terms=@exclude_terms,
-       allow_ai=@allow_ai, project_id=@project_id, updated_at=datetime('now') WHERE id=@id`
+       allow_ai=@allow_ai, updated_at=datetime('now') WHERE id=@id`
     ).run({ ...next, id: r.id });
     return getReview(r.id);
   }
@@ -97,7 +101,7 @@ export function createScreeningService(db) {
     tx(() => {
       db.prepare('DELETE FROM decision_log WHERE record_id IN (SELECT id FROM review_records WHERE review_id = ?)').run(r.id);
       db.prepare('DELETE FROM review_record_tags WHERE record_id IN (SELECT id FROM review_records WHERE review_id = ?)').run(r.id);
-      for (const t of ['review_suggestions', 'review_records', 'review_searches', 'review_tags', 'review_criteria']) {
+      for (const t of ['review_reading_links', 'review_suggestions', 'review_records', 'review_searches', 'review_tags', 'review_criteria']) {
         db.prepare(`DELETE FROM ${t} WHERE review_id = ?`).run(r.id);
       }
       db.prepare('DELETE FROM reviews WHERE id = ?').run(r.id);
@@ -118,7 +122,7 @@ export function createScreeningService(db) {
 
   function getReview(reviewId) {
     const r = requireReview(reviewId);
-    return { ...shapeReview(r), criteria: listCriteria(r.id), tags: listTags(r.id), counts: counts(r.id) };
+    return { ...shapeReview(r), criteria: listCriteria(r.id), tags: listTags(r.id), counts: counts(r.id), reading: reading.readingInfo(r) };
   }
 
   function counts(reviewId) {
@@ -272,6 +276,51 @@ export function createScreeningService(db) {
     return tagsFor([rec.id]).get(rec.id) || [];
   }
 
+  /** Creates a list of tags in one go; names that already exist (any case) are reported, not duplicated. */
+  function createTags(reviewId, items) {
+    const r = requireReview(reviewId);
+    return tx(() => {
+      const created = [];
+      const existing = [];
+      for (const { name, color } of items) {
+        const before = listTags(r.id);
+        const t = createTag(r.id, { name, color: color || TAG_COLORS[before.length % TAG_COLORS.length] });
+        (before.some((x) => x.id === t.id) ? existing : created).push(t.name);
+      }
+      return { created, existing };
+    })();
+  }
+
+  /** Adds and removes several tags (by name) on several records. All or nothing. */
+  function assignTags(reviewId, assignments, { createMissing = true } = {}) {
+    const r = requireReview(reviewId);
+    return tx(() => {
+      const known = () => new Map(listTags(r.id).map((t) => [t.name.toLowerCase(), t.id]));
+      const created = [];
+      const touched = new Set();
+      let added = 0;
+      let removed = 0;
+      const idOf = (name, create) => {
+        const found = known().get(String(name).trim().toLowerCase());
+        if (found) return found;
+        if (!create) throw new ServiceError(`No tag "${name}" in review ${r.id}. Nothing was changed.`, 404);
+        const t = createTags(r.id, [{ name }]);
+        created.push(...t.created);
+        return known().get(t.created[0].toLowerCase());
+      };
+      for (const { recordIds, add = [], remove = [] } of assignments) {
+        for (const recordId of recordIds) {
+          const rec = requireRecord(recordId);
+          if (rec.review_id !== r.id) throw new ServiceError(`Record ${recordId} is not in review ${r.id}. Nothing was changed.`);
+          for (const name of add) added += db.prepare('INSERT OR IGNORE INTO review_record_tags (record_id, tag_id) VALUES (?, ?)').run(rec.id, idOf(name, createMissing)).changes;
+          for (const name of remove) removed += db.prepare('DELETE FROM review_record_tags WHERE record_id = ? AND tag_id = ?').run(rec.id, idOf(name, false)).changes;
+          touched.add(rec.id);
+        }
+      }
+      return { records: touched.size, added, removed, created };
+    })();
+  }
+
   const tagsFor = (ids) => {
     const map = new Map();
     if (!ids.length) return map;
@@ -313,7 +362,11 @@ export function createScreeningService(db) {
     );
 
     return tx(() => {
-      const searchId = db
+      if (search.appendTo) {
+        db.prepare('UPDATE review_searches SET retrieved_count = retrieved_count + ?, database = ?, run_at = ? WHERE id = ?')
+          .run(records.length, database, search.runAt || null, search.appendTo);
+      }
+      const searchId = search.appendTo || db
         .prepare(
           `INSERT INTO review_searches (review_id, database, query_text, query_confirmed, run_at, reported_count, retrieved_count, status, error, source_file, file_sha256, meta_json)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -334,7 +387,7 @@ export function createScreeningService(db) {
           JSON.stringify({ ...search.meta, method: search.method === 'other' ? 'other' : 'database', ...(search.via ? { via: search.via } : {}) })
         ).lastInsertRowid;
 
-      const report = { searchId, database, rows: records.length, added: 0, duplicates: { doi: 0, title: 0 }, missingDoi: 0, missingAbstract: 0 };
+      const report = { searchId, database, rows: records.length, added: 0, ids: [], duplicates: { doi: 0, title: 0 }, missingDoi: 0, missingAbstract: 0 };
       for (const rec of records) {
         const nt = normTitle(rec.title);
         let dupOf = null;
@@ -363,7 +416,7 @@ export function createScreeningService(db) {
         }
         if (!rec.doi) report.missingDoi++;
         if (!rec.abstract) report.missingAbstract++;
-        insert.run({
+        const { lastInsertRowid } = insert.run({
           review_id: r.id,
           search_id: searchId,
           source: rec.source || database,
@@ -380,6 +433,7 @@ export function createScreeningService(db) {
           dup_of: dupOf,
           dup_reason: dupReason,
         });
+        report.ids.push(Number(lastInsertRowid));
         report.added++;
       }
       db.prepare("UPDATE reviews SET updated_at = datetime('now') WHERE id = ?").run(r.id);
@@ -836,13 +890,16 @@ export function createScreeningService(db) {
   const api = {
     createReview, updateReview, deleteReview, listReviews, getReview,
     addCriterion, updateCriterion, removeCriterion,
-    listTags, createTag, updateTag, deleteTag, setRecordTags,
+    listTags, createTag, createTags, updateTag, deleteTag, setRecordTags, assignTags,
     importRecords, importFile, addRecords, listSearches, updateSearch, unmerge,
     listRecords, getRecord, setDecision, setNotes, acceptSuggestion,
     setFulltextDecision, setPdf,
     suggest, stats,
   };
   // Later additions live in their own modules; they share the helpers above.
+  const reading = createReadingSync({ db, requireReview, importRecords, ServiceError });
+  Object.assign(api, { linkProject: reading.linkProject, syncReadingLists: reading.syncReadingLists });
+
   const ctx = { db, tx, requireReview, requireRecord, getReview, getRecord, listRecords, listCriteria, listSearches, stats, counts, ServiceError, DECISIONS };
   Object.assign(api, createRanking(ctx), createCharting(ctx), createDedupe(ctx), createReport({ ...ctx, api }));
   return api;

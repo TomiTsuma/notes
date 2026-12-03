@@ -22,7 +22,8 @@ export interface ReviewSummary {
   updatedAt: string;
   counts: Counts;
 }
-export interface Review extends ReviewSummary { criteria: Criterion[]; tags: ReviewTag[] }
+export interface ReadingInfo { projectName: string | null; onList: number; synced: number; noLongerOnList: number }
+export interface Review extends ReviewSummary { criteria: Criterion[]; tags: ReviewTag[]; reading: ReadingInfo | null }
 
 export interface Suggestion {
   source: string;
@@ -129,7 +130,7 @@ export const reviewsApi = {
   list: () => req<ReviewSummary[]>('GET', '/reviews'),
   create: (title: string, protocol = '') => req<Review>('POST', '/reviews', { title, protocol }),
   get: (id: number) => req<Review>('GET', `/reviews/${id}`),
-  update: (id: number, patch: Partial<Pick<Review, 'title' | 'protocol' | 'includeTerms' | 'excludeTerms' | 'allowAi'>>) => req<Review>('PATCH', `/reviews/${id}`, patch),
+  update: (id: number, patch: Partial<Pick<Review, 'title' | 'protocol' | 'includeTerms' | 'excludeTerms' | 'allowAi' | 'projectId'>>) => req<Review>('PATCH', `/reviews/${id}`, patch),
   remove: (id: number) => req<{ deleted: number }>('DELETE', `/reviews/${id}`),
 
   addCriterion: (id: number, kind: CriterionKind, text: string) => req<Review>('POST', `/reviews/${id}/criteria`, { kind, text }),

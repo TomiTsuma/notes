@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { initSchema } from './schema.js';
 import { createStateStore } from './stateStore.js';
+import { createScreeningService } from './screening/service.js';
 
 const DATA_DIR = process.env.CLIO_DATA_DIR || path.join(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'clio.db');
@@ -15,7 +16,8 @@ db.pragma('journal_mode = WAL');
 
 initSchema(db);
 
-const stateStore = createStateStore(db);
+const screening = createScreeningService(db);
+const stateStore = createStateStore(db, { onSave: (state) => screening.syncReadingLists(state) });
 export const { getStateRevision, loadStatePayload, saveStatePayload, saveStateIfRevision, mutateState } = stateStore;
 
 export { db, DATA_DIR, UPLOADS_DIR, DB_PATH };

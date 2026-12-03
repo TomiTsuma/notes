@@ -2,7 +2,7 @@
  * The synced app state (one JSON document + a revision counter) on top of a better-sqlite3 handle.
  * A factory so tests can use an in-memory database; db.js builds the real instance.
  */
-export function createStateStore(db) {
+export function createStateStore(db, { onSave } = {}) {
   const getStateRevision = () => db.prepare('SELECT revision FROM app_state WHERE id = 1').get().revision;
 
   function loadStatePayload() {
@@ -18,6 +18,12 @@ export function createStateStore(db) {
   /** Overwrites the state and returns the NEW revision. */
   function saveStatePayload(payload) {
     db.prepare("UPDATE app_state SET payload = ?, revision = revision + 1, updated_at = datetime('now') WHERE id = 1").run(JSON.stringify(payload));
+    // follow-up writes derived from the state (reading list -> linked reviews); they never block the save itself
+    try {
+      onSave?.(payload);
+    } catch (e) {
+      console.error('[state] after-save hook failed:', e);
+    }
     return getStateRevision();
   }
 

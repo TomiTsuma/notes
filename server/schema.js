@@ -188,6 +188,16 @@ function initScreeningSchema(db) {
   );
   CREATE INDEX IF NOT EXISTS idx_rs_review ON review_suggestions (review_id, record_id);
 
+  -- Which reading-list paper of the linked project became which record (see screening/readingSync.js). Rows stay
+  -- when a paper leaves the list or the project is unlinked, so it is never imported into the review twice.
+  CREATE TABLE IF NOT EXISTS review_reading_links (
+    review_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    record_id INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
+    PRIMARY KEY (review_id, item_id)
+  );
+
   -- Priority ranking (TF-IDF + logistic regression trained on the human's keep/drop decisions). Ordering aid only.
   CREATE TABLE IF NOT EXISTS review_rank (
     record_id INTEGER PRIMARY KEY,

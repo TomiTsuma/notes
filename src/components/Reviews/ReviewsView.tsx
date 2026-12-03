@@ -10,6 +10,7 @@ import {
   type RankResult,
   type Stats,
 } from '../../services/reviewsApi';
+import { useAppStore } from '../../store/appStore';
 import Screening from './Screening';
 import ChartTab from './Chart';
 import ReportTab from './Report';
@@ -167,7 +168,7 @@ function Overview({ review, onChanged, onDeleted }: { review: Review; onChanged:
           <tbody>
             {searches.map((s) => (
               <tr key={s.id} style={{ borderTop: '1px solid var(--line)' }}>
-                <td style={{ padding: '6px 0' }}>{s.database}{s.status !== 'ok' && <Tag tone="rose">{s.status}</Tag>}{s.method === 'other' && <Tag outline>other method</Tag>}{s.via === 'mcp' && <Tag tone="lilac" outline>added by assistant</Tag>}</td>
+                <td style={{ padding: '6px 0' }}>{s.database}{s.status !== 'ok' && <Tag tone="rose">{s.status}</Tag>}{s.method === 'other' && <Tag outline>other method</Tag>}{s.via === 'mcp' && <Tag tone="lilac" outline>added by assistant</Tag>}{s.via === 'sync' && <Tag tone="sky" outline>synced</Tag>}</td>
                 <td>{s.retrieved}</td>
                 <td>{s.reportedCount ?? '–'}</td>
                 <td>{s.duplicates}</td>
@@ -299,6 +300,7 @@ function Setup({ review, onChanged }: { review: Review; onChanged: () => void })
   const [editing, setEditing] = useState<{ code: string; text: string } | null>(null);
   const [newTag, setNewTag] = useState('');
   const [msg, setMsg] = useState('');
+  const projects = useAppStore((s) => s.projects);
   const run = async (fn: () => Promise<unknown>) => { try { setMsg(''); await fn(); onChanged(); } catch (e) { setMsg(err(e)); } };
   const terms = (s: string) => s.split(/[\n,;]/).map((t) => t.trim()).filter(Boolean);
 
@@ -308,6 +310,17 @@ function Setup({ review, onChanged }: { review: Review; onChanged: () => void })
       <section>
         <SectionHeader title="Research question / protocol" icon="file" />
         <TextField multiline rows={3} value={protocol} onChange={(e) => setProtocol(e.target.value)} onBlur={() => protocol !== review.protocol && run(() => reviewsApi.update(review.id, { protocol }))} placeholder="Population, concept, context, and the question the review answers" />
+      </section>
+
+      <section>
+        <SectionHeader title="Linked project" icon="file" />
+        <p className="cl-faint" style={{ fontSize: 12, margin: '0 0 8px' }}>Papers on the project&apos;s reading list are added to this review automatically (reported as &quot;other methods&quot;). Removing a paper from the list keeps its record here.</p>
+        <select aria-label="Linked project" value={review.projectId ?? ''} onChange={(e) => void run(() => reviewsApi.update(review.id, { projectId: e.target.value || null }))}>
+          <option value="">Not linked</option>
+          {review.projectId && !projects.some((p) => p.id === review.projectId) && <option value={review.projectId}>{review.reading?.projectName ?? 'Deleted project'}</option>}
+          {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        {review.reading && <p role="status" style={{ fontSize: 12, marginTop: 6 }}>{review.reading.synced} of {review.reading.onList} listed papers are in the review{review.reading.noLongerOnList > 0 ? `; ${review.reading.noLongerOnList} synced earlier are no longer on the list` : ''}.</p>}
       </section>
 
       <section>
