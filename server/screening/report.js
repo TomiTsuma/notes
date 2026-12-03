@@ -40,7 +40,12 @@ export function createReport({ db, requireReview, stats, listSearches, listCrite
     const f = s.flow;
     const ft = f.fulltext;
     return {
-      identification: { perDatabase: f.identifiedBySearch.map((x) => ({ database: x.database, retrieved: x.retrieved })), identified: f.identified, duplicatesRemoved: f.duplicatesRemoved },
+      identification: {
+        perDatabase: f.identifiedBySearch.filter((x) => x.method !== 'other').map((x) => ({ database: x.database, retrieved: x.retrieved })),
+        otherSources: f.identifiedBySearch.filter((x) => x.method === 'other').map((x) => ({ database: x.database, retrieved: x.retrieved })),
+        identified: f.identified,
+        duplicatesRemoved: f.duplicatesRemoved,
+      },
       screening: { screened: f.screened, excluded: f.drop, excludedReasons: f.dropReasons, pending: f.undecided + f.maybe, maybe: f.maybe, undecided: f.undecided },
       eligibility: {
         sought: ft.toAssess,
@@ -65,12 +70,13 @@ export function createReport({ db, requireReview, stats, listSearches, listCrite
     const charted = db
       .prepare('SELECT COUNT(*) AS n FROM charting_values v JOIN review_records r ON r.id = v.record_id WHERE r.review_id = ?')
       .get(review.id).n;
-    const unconfirmed = searches.filter((s) => !s.queryText || !s.queryConfirmed);
+    const databases = searches.filter((s) => s.method !== 'other');
+    const unconfirmed = databases.filter((s) => !s.queryText || !s.queryConfirmed);
     return {
       5: review.protocol.trim() ? { met: true, detail: 'A protocol / research question is written in Chlio. Registration is not tracked here.' } : { met: false, detail: 'No protocol text in the review yet.' },
       6: criteria.length ? { met: true, detail: `${criteria.length} criteria recorded.` } : { met: false, detail: 'No eligibility criteria recorded.' },
       7: searches.length ? { met: true, detail: searches.map((s) => `${s.database}${dateOnly(s.runAt) ? ` (${dateOnly(s.runAt)})` : ' (no search date)'}`).join('; ') } : { met: false, detail: 'No searches imported.' },
-      8: searches.length && !unconfirmed.length ? { met: true, detail: 'Every search has its query recorded and confirmed.' } : { met: false, detail: searches.length ? `Unconfirmed or missing query: ${unconfirmed.map((s) => s.database).join(', ')}.` : 'No searches imported.' },
+      8: databases.length && !unconfirmed.length ? { met: true, detail: 'Every database search has its query recorded and confirmed.' } : { met: false, detail: databases.length ? `Unconfirmed or missing query: ${unconfirmed.map((s) => s.database).join(', ')}.` : 'No database searches imported.' },
       9: c.decided ? { met: true, detail: `${c.decided} screening decisions logged${c.ft ? `, ${c.ft} full-text decisions` : ''}.` } : { met: false, detail: 'No screening decisions yet.' },
       10: fields.length ? { met: true, detail: `${fields.length} charting fields defined.` } : { met: false, detail: 'No charting form yet.' },
       11: fields.length ? { met: true, detail: fields.map((f) => f.name).join(', ') } : { met: false, detail: 'No charting fields defined.' },
@@ -120,8 +126,18 @@ export function createReport({ db, requireReview, stats, listSearches, listCrite
       out.push('No searches have been imported yet.');
       warnings.push('No searches imported.');
     } else {
-      out.push(`We searched ${plural(searches.length, 'source')}: ${searches.map((x) => `${x.database}${dateOnly(x.runAt) ? ` (searched ${dateOnly(x.runAt)})` : ''}`).join('; ')}. The full search strategies are given in the supplementary material.`);
-      const bad = searches.filter((x) => !x.queryText || !x.queryConfirmed);
+      const databases = searches.filter((x) => x.method !== 'other');
+      const others = searches.filter((x) => x.method === 'other');
+      const named = (list) => list.map((x) => `${x.database}${dateOnly(x.runAt) ? ` (searched ${dateOnly(x.runAt)})` : ''}`).join('; ');
+      if (databases.length) out.push(`We searched ${plural(databases.length, 'source')}: ${named(databases)}. The full search strategies are given in the supplementary material.`);
+      if (others.length) out.push(`Further records were identified by other methods: ${others.map((x) => `${x.database} (${plural(x.retrieved, 'record')})${x.queryText ? `: ${x.queryText}` : ''}`).join('; ')}.`);
+      const viaAi = searches.filter((x) => x.via === 'mcp');
+      if (viaAi.length) {
+        const names = viaAi.map((x) => x.database).join(', ');
+        out.push(`**[CHECK: records for ${names} were entered through an AI assistant. Verify them against the original source or export.]**`);
+        warnings.push(`Records entered through an AI assistant: ${names}.`);
+      }
+      const bad = databases.filter((x) => !x.queryText || !x.queryConfirmed);
       if (bad.length) {
         const names = bad.map((x) => x.database).join(', ');
         out.push(`**[CHECK: the query for ${names} is not marked as confirmed in Chlio. Verify the exact search string before submission.]**`);
@@ -225,9 +241,13 @@ export function createReport({ db, requireReview, stats, listSearches, listCrite
 
     let y = 20;
     // Identification
-    const dbLines = p.identification.perDatabase.length ? p.identification.perDatabase.map((d) => `${d.database} (n = ${d.retrieved})`) : ['No searches imported'];
+    const { perDatabase, otherSources } = p.identification;
+    const total = (list) => list.reduce((n, d) => n + d.retrieved, 0);
+    const lines = (list) => list.flatMap((d) => wrap(`${d.database} (n\u00a0=\u00a0${d.retrieved})`));
+    const idLines = [`Records identified from databases (n = ${total(perDatabase)})`, ...(perDatabase.length ? lines(perDatabase) : ['No database searches imported'])];
+    if (otherSources.length) idLines.push(`From other methods (n = ${total(otherSources)})`, ...lines(otherSources));
     const idStart = y;
-    const h1 = box(MAIN, y, [`Records identified from databases (n = ${p.identification.identified})`, ...dbLines.flatMap((l) => wrap(l))], { bold: true });
+    const h1 = box(MAIN, y, idLines, { bold: true });
     box(SIDE, y, [`Duplicate records removed (n = ${p.identification.duplicatesRemoved})`], { h: h1 });
     arrow(MAIN.x + MAIN.w, y + h1 / 2, SIDE.x, y + h1 / 2);
     y += h1 + 28;

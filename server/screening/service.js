@@ -10,7 +10,7 @@
  *  - Duplicates are linked (`dup_of`), never deleted, so "records identified" and "duplicates removed" stay countable.
  */
 import crypto from 'node:crypto';
-import { normTitle, parseRecords } from './parse.js';
+import { normTitle, parseRecords, recordFromFields } from './parse.js';
 import { stars } from './ranker.js';
 import { createRanking } from './rankingService.js';
 import { createCharting } from './charting.js';
@@ -300,7 +300,7 @@ export function createScreeningService(db) {
     if (!records.length) throw new ServiceError('No records found in that file.');
     if (search.fileSha256) {
       const seen = db.prepare('SELECT id, database FROM review_searches WHERE review_id = ? AND file_sha256 = ?').get(r.id, search.fileSha256);
-      if (seen) throw new ServiceError(`This exact file was already imported as search ${seen.id} (${seen.database}).`, 409);
+      if (seen) throw new ServiceError(`This exact file or record set was already imported as search ${seen.id} (${seen.database}).`, 409);
     }
 
     const findDoi = db.prepare('SELECT id, abstract, doi FROM review_records WHERE review_id = ? AND doi = ? AND dup_of IS NULL ORDER BY id LIMIT 1');
@@ -330,7 +330,8 @@ export function createScreeningService(db) {
           search.error || null,
           search.sourceFile || null,
           search.fileSha256 || null,
-          JSON.stringify(search.meta || {})
+          // method: how the records were identified (PRISMA reports databases and other methods separately)
+          JSON.stringify({ ...search.meta, method: search.method === 'other' ? 'other' : 'database', ...(search.via ? { via: search.via } : {}) })
         ).lastInsertRowid;
 
       const report = { searchId, database, rows: records.length, added: 0, duplicates: { doi: 0, title: 0 }, missingDoi: 0, missingAbstract: 0 };
@@ -387,12 +388,16 @@ export function createScreeningService(db) {
   }
 
   /** Parses file text (CSV / RIS / BibTeX) and imports it. */
-  function importFile(reviewId, { filename = '', text, ...search }) {
+  function importFile(reviewId, { filename = '', text, expectedCount, ...search }) {
     let records;
     try {
       records = parseRecords(text, filename);
     } catch (e) {
       throw new ServiceError(`Could not read ${filename || 'the file'}: ${e.message}`);
+    }
+    // guards against a file that was truncated or altered on its way here
+    if (expectedCount != null && records.length !== expectedCount) {
+      throw new ServiceError(`Expected ${expectedCount} records but read ${records.length}. Nothing was imported.`);
     }
     return importRecords(reviewId, records, {
       ...search,
@@ -402,12 +407,36 @@ export function createScreeningService(db) {
     });
   }
 
+  /** Imports records supplied as objects rather than as an export file. Sending the same set twice is refused. */
+  function addRecords(reviewId, items, search = {}) {
+    const records = items.map(recordFromFields);
+    const untitled = records.findIndex((r) => !r.title);
+    if (untitled >= 0) throw new ServiceError(`Record ${untitled + 1} has no title. Nothing was imported.`);
+    const badDoi = items.filter((it, i) => String(it.doi || '').trim() && !records[i].doi).length;
+    const fileSha256 = crypto.createHash('sha256').update(`${search.database || ''}\0records\0${JSON.stringify(records)}`).digest('hex');
+    return { ...importRecords(reviewId, records, { ...search, fileSha256 }), badDoi };
+  }
+
+  /** Lets the researcher correct a search's provenance and confirm that the recorded query is the one that was run. */
+  function updateSearch(reviewId, searchId, { queryText, queryConfirmed, runAt } = {}) {
+    const s = db.prepare('SELECT * FROM review_searches WHERE id = ? AND review_id = ?').get(Number(searchId), Number(reviewId));
+    if (!s) throw new ServiceError(`No search ${searchId} in review ${reviewId}.`, 404);
+    const query = queryText === undefined ? s.query_text : String(queryText);
+    // an edited query has to be confirmed again
+    const confirmed = queryConfirmed === undefined ? s.query_confirmed && query === s.query_text : queryConfirmed;
+    if (confirmed && !query.trim()) throw new ServiceError('There is no query to confirm. Record the search string first.');
+    db.prepare('UPDATE review_searches SET query_text = ?, query_confirmed = ?, run_at = ? WHERE id = ?')
+      .run(query, confirmed ? 1 : 0, runAt === undefined ? s.run_at : runAt || null, s.id);
+    return listSearches(reviewId).find((x) => x.id === s.id);
+  }
+
   function listSearches(reviewId) {
     requireReview(reviewId);
     return db
       .prepare(
         `SELECT s.id, s.database, s.query_text AS queryText, s.query_confirmed AS queryConfirmed, s.run_at AS runAt,
                 s.reported_count AS reportedCount, s.retrieved_count AS retrieved, s.status, s.error, s.source_file AS sourceFile,
+                COALESCE(json_extract(s.meta_json, '$.method'), 'database') AS method, json_extract(s.meta_json, '$.via') AS via,
                 (SELECT COUNT(*) FROM review_records WHERE search_id = s.id AND dup_of IS NOT NULL) AS duplicates
          FROM review_searches s WHERE s.review_id = ? ORDER BY s.id`
       )
@@ -749,7 +778,7 @@ export function createScreeningService(db) {
     return {
       criteriaVersion: review.criteria_version,
       flow: {
-        identifiedBySearch: searches.map((s) => ({ searchId: s.id, database: s.database, retrieved: s.retrieved, reported: s.reportedCount, queryConfirmed: s.queryConfirmed, status: s.status })),
+        identifiedBySearch: searches.map((s) => ({ searchId: s.id, database: s.database, retrieved: s.retrieved, reported: s.reportedCount, queryConfirmed: s.queryConfirmed, status: s.status, method: s.method, via: s.via })),
         identified: c.identified,
         duplicatesRemoved: c.duplicates,
         screened: c.unique,
@@ -808,7 +837,7 @@ export function createScreeningService(db) {
     createReview, updateReview, deleteReview, listReviews, getReview,
     addCriterion, updateCriterion, removeCriterion,
     listTags, createTag, updateTag, deleteTag, setRecordTags,
-    importRecords, importFile, listSearches, unmerge,
+    importRecords, importFile, addRecords, listSearches, updateSearch, unmerge,
     listRecords, getRecord, setDecision, setNotes, acceptSuggestion,
     setFulltextDecision, setPdf,
     suggest, stats,

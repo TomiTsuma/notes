@@ -45,10 +45,11 @@ export function createScreeningRouter(svc) {
 
   // searches + import
   router.get('/reviews/:id/searches', wrap((req) => svc.listSearches(req.params.id)));
+  router.patch('/reviews/:id/searches/:searchId', wrap((req) => svc.updateSearch(req.params.id, req.params.searchId, req.body || {})));
   router.post('/reviews/:id/import', wrap((req) => {
-    const { filename, text, database, queryText, queryConfirmed, runAt, reportedCount } = req.body || {};
+    const { filename, text, database, queryText, queryConfirmed, runAt, reportedCount, method } = req.body || {};
     if (typeof text !== 'string' || !text.trim()) throw new ServiceError('Send the file contents as "text".');
-    return svc.importFile(req.params.id, { filename, text, database, queryText, queryConfirmed: !!queryConfirmed, runAt, reportedCount: reportedCount == null ? undefined : Number(reportedCount) });
+    return svc.importFile(req.params.id, { filename, text, database, method, queryText, queryConfirmed: !!queryConfirmed, runAt, reportedCount: reportedCount == null ? undefined : Number(reportedCount) });
   }));
 
   router.get('/reviews/:id/stats', wrap((req) => svc.stats(req.params.id)));

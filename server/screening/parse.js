@@ -107,6 +107,9 @@ function toRecord(get) {
   };
 }
 
+/** Cleans one record given as an object (e.g. typed in by an AI client) exactly like a parsed export row. */
+export const recordFromFields = (fields) => toRecord((f) => fields[f] ?? '');
+
 export function parseCsvRecords(text) {
   const rows = parseCsv(text);
   if (rows.length < 2) return [];

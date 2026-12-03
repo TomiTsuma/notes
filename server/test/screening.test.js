@@ -370,7 +370,7 @@ test('MCP: screening is opt-in; read-only tokens only see read tools; schema sta
   const all = await connect(rw(), '?groups=screening');
   const tools = (await all.listTools()).tools;
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'screening_create_review', 'screening_criteria', 'screening_get_record', 'screening_get_review', 'screening_next',
+    'screening_add_records', 'screening_create_review', 'screening_criteria', 'screening_get_record', 'screening_get_review', 'screening_import_file', 'screening_next',
     'screening_prisma_diagram', 'screening_reviews', 'screening_search', 'screening_stats', 'screening_suggest', 'screening_tag',
   ]);
   // rough token budget for the schemas (4 chars per token)
@@ -466,6 +466,53 @@ test('MCP: Claude sets criteria, reads a batch, submits suggestions; the human d
   // tags
   assert.match(text(await call(c, 'screening_tag', { review_id: rid, tag: 'docking', add_to: [ids[1]] })), /added to 1/);
   assert.match(text(await call(c, 'screening_search', { review_id: rid, tag: 'docking' })), /1 match/);
+});
+
+test('MCP: records can be added one by one or as a file, with provenance the researcher has to confirm', async () => {
+  const c = await connect(rw(), '?groups=screening');
+  const rid = svc.createReview({ title: 'Intake' }).id;
+  const file = { review_id: rid, source: 'Scopus', method: 'database', query: 'TITLE-ABS-KEY(x)', filename: 'scopus.csv', content: SCOPUS_CSV };
+
+  // a truncated or altered file is refused before anything is written
+  const short = await call(c, 'screening_import_file', { ...file, expected_records: 99 });
+  assert.equal(short.isError, true);
+  assert.match(text(short), /Nothing was imported/);
+  assert.equal(svc.listSearches(rid).length, 0);
+
+  assert.match(text(await call(c, 'screening_import_file', file)), /Imported \d+ record/);
+  assert.match(text(await call(c, 'screening_import_file', file)), /already imported/);
+
+  const known = svc.listRecords(rid, {}).records[0];
+  const add = {
+    review_id: rid, source: 'Citation search', method: 'other',
+    records: [{ title: known.title, year: known.year ?? undefined }, { title: 'A hand found paper on generative chemistry', doi: 'not-a-doi', authors: 'Doe, J' }],
+  };
+  const added = text(await call(c, 'screening_add_records', add));
+  assert.match(added, /Imported 2 record/);
+  assert.match(added, /1 matched an existing record/);
+  assert.match(added, /1 DOI value\(s\) were not valid/);
+  assert.match(text(await call(c, 'screening_add_records', add)), /already imported/);
+  assert.ok((await call(c, 'screening_add_records', { ...add, records: [{ title: 'Bad link record', url: 'javascript:alert(1)' }] })).isError);
+
+  const [db1, other] = svc.listSearches(rid);
+  assert.deepEqual([db1.method, db1.via, db1.queryConfirmed], ['database', 'mcp', false]);
+  assert.deepEqual([other.method, other.via], ['other', 'mcp']);
+  const p = svc.prismaFlow(rid);
+  assert.deepEqual(p.identification.otherSources, [{ database: 'Citation search', retrieved: 2 }]);
+  assert.equal(p.identification.perDatabase.length, 1);
+  const svg = svc.prismaDiagramSvg(rid);
+  assert.match(svg, /From other methods \(n = 2\)/);
+  assert.match(svg, new RegExp(`identified from databases \\(n = ${db1.retrieved}\\)`));
+  assert.ok(svc.methodsText(rid).warnings.some((w) => /AI assistant/.test(w)));
+
+  // only the researcher confirms the query; editing it withdraws the confirmation
+  assert.equal(svc.updateSearch(rid, db1.id, { queryConfirmed: true }).queryConfirmed, true);
+  assert.equal(svc.getChecklist(rid).items[7].auto.met, true, 'other-method sources need no confirmed query');
+  assert.equal(svc.updateSearch(rid, db1.id, { queryText: 'changed' }).queryConfirmed, false);
+  assert.throws(() => svc.updateSearch(rid, other.id, { queryConfirmed: true }), /no query/);
+
+  const readOnly = (await (await connect(ro(), '?groups=screening')).listTools()).tools.map((t) => t.name);
+  assert.ok(!readOnly.includes('screening_add_records') && !readOnly.includes('screening_import_file'));
 });
 
 test('MCP: record text is escaped and delimited, so an abstract cannot close the block or act as an instruction', async () => {

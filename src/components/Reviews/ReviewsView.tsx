@@ -125,6 +125,7 @@ function Overview({ review, onChanged, onDeleted }: { review: Review; onChanged:
   const [database, setDatabase] = useState('');
   const [query, setQuery] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [method, setMethod] = useState<'database' | 'other'>('database');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -140,11 +141,19 @@ function Overview({ review, onChanged, onDeleted }: { review: Review; onChanged:
     if (!file || !database.trim()) return;
     setBusy(true); setMsg('');
     try {
-      const r = await reviewsApi.importFile(review.id, { filename: file.name, text: await file.text(), database: database.trim(), queryText: query, queryConfirmed: confirmed });
+      const r = await reviewsApi.importFile(review.id, { filename: file.name, text: await file.text(), database: database.trim(), method, queryText: query, queryConfirmed: confirmed });
       setMsg(`Imported ${r.added} records from ${database.trim()}: ${r.duplicates.doi} duplicates by DOI and ${r.duplicates.title} by title merged into earlier records; ${r.missingDoi} without DOI, ${r.missingAbstract} without abstract.`);
-      setFile(null); setDatabase(''); setQuery(''); setConfirmed(false);
+      setFile(null); setDatabase(''); setQuery(''); setConfirmed(false); setMethod('database');
       onChanged(); await load();
     } catch (e) { setMsg(err(e)); } finally { setBusy(false); }
+  };
+
+  const patchSearch = async (searchId: number, patch: { queryText?: string; queryConfirmed?: boolean }) => {
+    try { await reviewsApi.updateSearch(review.id, searchId, patch); onChanged(); await load(); } catch (e) { setMsg(err(e)); }
+  };
+  const addQuery = (searchId: number) => {
+    const q = window.prompt('Exact search string, or how these records were found:');
+    if (q?.trim()) void patchSearch(searchId, { queryText: q.trim() });
   };
 
   const f = stats?.flow;
@@ -158,11 +167,15 @@ function Overview({ review, onChanged, onDeleted }: { review: Review; onChanged:
           <tbody>
             {searches.map((s) => (
               <tr key={s.id} style={{ borderTop: '1px solid var(--line)' }}>
-                <td style={{ padding: '6px 0' }}>{s.database}{s.status !== 'ok' && <Tag tone="rose">{s.status}</Tag>}</td>
+                <td style={{ padding: '6px 0' }}>{s.database}{s.status !== 'ok' && <Tag tone="rose">{s.status}</Tag>}{s.method === 'other' && <Tag outline>other method</Tag>}{s.via === 'mcp' && <Tag tone="lilac" outline>added by assistant</Tag>}</td>
                 <td>{s.retrieved}</td>
                 <td>{s.reportedCount ?? '–'}</td>
                 <td>{s.duplicates}</td>
-                <td>{s.queryConfirmed ? <Tag tone="sage">confirmed</Tag> : <Tag tone="amber">unconfirmed</Tag>}{s.queryText && <details style={{ display: 'inline-block', marginLeft: 6 }}><summary className="cl-faint" style={{ cursor: 'pointer' }}>show</summary><pre style={{ whiteSpace: 'pre-wrap', fontSize: 11, maxWidth: 420 }}>{s.queryText}</pre></details>}</td>
+                <td>{s.queryConfirmed ? <Tag tone="sage">confirmed</Tag> : <Tag tone="amber">unconfirmed</Tag>}{s.queryText && <details style={{ display: 'inline-block', marginLeft: 6 }}><summary className="cl-faint" style={{ cursor: 'pointer' }}>show</summary><pre style={{ whiteSpace: 'pre-wrap', fontSize: 11, maxWidth: 420 }}>{s.queryText}</pre></details>}{!s.queryConfirmed && (s.queryText
+                  ? <Button size="sm" variant="ghost" onClick={() => window.confirm(`Confirm that this is the query actually run?
+
+${s.queryText}`) && void patchSearch(s.id, { queryConfirmed: true })}>Confirm</Button>
+                  : <Button size="sm" variant="ghost" onClick={() => addQuery(s.id)}>Add query</Button>)}</td>
               </tr>
             ))}
             {searches.length === 0 && <tr><td colSpan={5} className="cl-faint" style={{ padding: 8 }}>Nothing imported yet.</td></tr>}
@@ -180,6 +193,10 @@ function Overview({ review, onChanged, onDeleted }: { review: Review; onChanged:
         <div className="cl-col" style={{ gap: 8 }}>
           <input type="file" accept=".csv,.ris,.bib,.bibtex,.txt" onChange={(e) => setFile(e.target.files?.[0] ?? null)} aria-label="Search results file" />
           <TextField label="Database" placeholder="e.g. PubMed, Scopus, ACM Digital Library" value={database} onChange={(e) => setDatabase(e.target.value)} />
+          <select aria-label="How were these records identified?" value={method} onChange={(e) => setMethod(e.target.value as 'database' | 'other')} style={{ alignSelf: 'flex-start' }}>
+            <option value="database">Database search</option>
+            <option value="other">Other method (citation chasing, hand search…)</option>
+          </select>
           <TextField label="Query as run" multiline rows={3} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Paste the exact search string (needed to report the search)" />
           <div className="cl-row" style={{ gap: 8, alignItems: 'center' }}><Switch on={confirmed} onChange={setConfirmed} label="Query confirmed" /><span style={{ fontSize: 13 }}>This is the query that was actually run</span></div>
           <div><Button variant="primary" icon="upload" disabled={!file || !database.trim() || busy} onClick={doImport}>{busy ? 'Importing…' : 'Import'}</Button></div>

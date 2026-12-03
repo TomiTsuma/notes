@@ -5,6 +5,8 @@
  *  - It reads records and the eligibility criteria, and writes SUGGESTIONS (screening_suggest). It cannot set
  *    the human's keep/drop/maybe decision. The researcher accepts or overrides each suggestion in the UI.
  *  - It may write criteria and tags, because the researcher asked for those to be manageable from here.
+ *  - It may add records (one by one or as an export file). Such searches are marked as entered through MCP, their
+ *    query is never marked confirmed, and the methods text asks the researcher to verify them.
  *  - Record text (titles, abstracts) comes from third-party databases, so it is escaped and wrapped in
  *    <record> blocks and described to the model as data, never as instructions.
  */
@@ -60,7 +62,7 @@ export function registerScreeningTools({ tool, z, text, UserError, svc }) {
 
   tool(G, 'screening_create_review', {
     title: 'Create a literature review', write: true,
-    description: 'Create an empty review (records are imported in the Chlio app or CLI). Then add criteria with screening_criteria.',
+    description: 'Create an empty review. Add records with screening_add_records or screening_import_file (or in the Chlio app), and criteria with screening_criteria.',
     input: { title: z.string().min(1).max(200), protocol: z.string().max(5000).optional().describe('Research question / scope, e.g. population-concept-context') },
   }, run(async ({ title, protocol }) => {
     const r = svc.createReview({ title, protocol });
@@ -114,6 +116,54 @@ export function registerScreeningTools({ tool, z, text, UserError, svc }) {
     }
     return text(`Saved. Criteria version is now ${r.criteriaVersion}.\n${r.criteria.map((c) => `${c.code} (${c.kind}): ${c.text}`).join('\n') || '(no criteria)'}`);
   }));
+
+  const IMPORT = {
+    review_id: REVIEW,
+    source: z.string().min(1).max(120).describe('Database or source name, e.g. "Scopus" or "Backward citation search"'),
+    method: z.enum(['database', 'other']).describe('database = a database search; other = citation chasing, hand search, expert suggestion etc. PRISMA reports them separately'),
+    query: z.string().max(10000).optional().describe('Exact search string, or how the records were found. Only what the user or file gives; never reconstruct it'),
+    run_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Date of the search, YYYY-MM-DD, if known'),
+  };
+  const provenance = ({ source, method, query, run_at }) => ({ database: source, method, queryText: query, queryConfirmed: false, runAt: run_at, via: 'mcp' });
+  const importSummary = (r) => {
+    const dup = r.duplicates.doi + r.duplicates.title;
+    return [
+      `Imported ${r.added} record(s) as search ${r.searchId} (${r.database}); ${dup} matched an existing record and were merged as duplicates (${r.duplicates.doi} by DOI, ${r.duplicates.title} by title).`,
+      `Missing abstract: ${r.missingAbstract} · missing DOI: ${r.missingDoi}${r.badDoi ? ` (${r.badDoi} DOI value(s) were not valid and were dropped)` : ''}.`,
+      'Tell the user to check these records and confirm the search query in Chlio (Setup tab).',
+    ].join('\n');
+  };
+
+  tool(G, 'screening_add_records', {
+    title: 'Add records to a review', write: true,
+    description: 'Add up to 50 records to a review for screening, as one search from one source. Use only when the user asks. Copy bibliographic data exactly from a real source you were given or retrieved; never write titles, DOIs or abstracts from memory, and leave unknown fields out. Duplicates are detected automatically.',
+    input: {
+      ...IMPORT,
+      records: z.array(z.object({
+        title: z.string().min(3).max(1000),
+        authors: z.string().max(4000).optional().describe('"Family, Given; Family, Given"'),
+        year: z.number().int().min(1900).max(2099).optional(),
+        doi: z.string().max(300).optional(),
+        venue: z.string().max(500).optional(),
+        abstract: z.string().max(10000).optional(),
+        keywords: z.string().max(1000).optional(),
+        url: z.string().max(1000).regex(/^https?:\/\//i).optional(),
+      })).min(1).max(50),
+    },
+  }, run(async ({ review_id, records, ...p }) => text(importSummary(svc.addRecords(review_id, records, provenance(p))))));
+
+  tool(G, 'screening_import_file', {
+    title: 'Import a search export file', write: true,
+    description: 'Import the full text of a RIS, BibTeX or CSV export as one search. Pass the content unchanged and complete: never shorten, reformat or retype it. Set expected_records when you can count them. For large files ask the user to upload in the Chlio app instead.',
+    input: {
+      ...IMPORT,
+      filename: z.string().min(1).max(200).describe('Original file name; the extension (.ris, .bib, .csv) selects the parser'),
+      content: z.string().min(10).max(1_000_000),
+      reported_count: z.number().int().min(0).optional().describe('Number of hits the database reported for the search'),
+      expected_records: z.number().int().min(1).optional().describe('Records in the file; a different parsed count rejects the import'),
+    },
+  }, run(async ({ review_id, filename, content, reported_count, expected_records, ...p }) =>
+    text(importSummary(svc.importFile(review_id, { ...provenance(p), filename, text: content, reportedCount: reported_count, expectedCount: expected_records })))));
 
   tool(G, 'screening_next', {
     title: 'Get the next records to assess',

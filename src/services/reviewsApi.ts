@@ -69,7 +69,7 @@ export interface ReviewRecord {
 }
 
 export interface SearchRow {
-  id: number; database: string; queryText: string; queryConfirmed: boolean; runAt: string | null;
+  id: number; database: string; queryText: string; queryConfirmed: boolean; runAt: string | null; method: 'database' | 'other'; via: string | null;
   reportedCount: number | null; retrieved: number; status: string; error: string | null; sourceFile: string | null; duplicates: number;
 }
 
@@ -142,7 +142,8 @@ export const reviewsApi = {
   deleteTag: (id: number, tagId: number) => req<{ deleted: number }>('DELETE', `/reviews/${id}/tags/${tagId}`),
 
   searches: (id: number) => req<SearchRow[]>('GET', `/reviews/${id}/searches`),
-  importFile: (id: number, p: { filename: string; text: string; database: string; queryText?: string; queryConfirmed?: boolean }) =>
+  updateSearch: (id: number, searchId: number, patch: { queryText?: string; queryConfirmed?: boolean }) => req<SearchRow>('PATCH', `/reviews/${id}/searches/${searchId}`, patch),
+  importFile: (id: number, p: { filename: string; text: string; database: string; method?: 'database' | 'other'; queryText?: string; queryConfirmed?: boolean }) =>
     req<{ searchId: number; rows: number; added: number; duplicates: { doi: number; title: number }; missingDoi: number; missingAbstract: number }>('POST', `/reviews/${id}/import`, p),
   stats: (id: number) => req<Stats>('GET', `/reviews/${id}/stats`),
   exportUrl: (id: number, view: RecordView | 'all') => `/api/reviews/${id}/export.csv?view=${view}`,
