@@ -24,6 +24,15 @@ const FT_VIEWS: { id: RecordView; label: string; key: 'ftTodo' | 'ftKeep' | 'ftM
   { id: 'ft-maybe', label: 'Maybe', key: 'ftMaybe' },
   { id: 'ft-drop', label: 'Exclude', key: 'ftDrop' },
 ];
+// Claude's own list: the same views, minus duplicates (those are shared)
+const AI_VIEWS: { id: RecordView; label: string; key: 'undecided' | 'keep' | 'drop' | 'maybe' | 'total' }[] = [
+  { id: 'undecided', label: 'To screen', key: 'undecided' },
+  { id: 'keep', label: 'Keep', key: 'keep' },
+  { id: 'maybe', label: 'Maybe', key: 'maybe' },
+  { id: 'drop', label: 'Drop', key: 'drop' },
+  { id: 'all', label: 'All', key: 'total' },
+];
+type List = 'mine' | 'ai';
 type Stage = 'abstract' | 'fulltext';
 const DECISION_TONE: Record<Decision, string> = { keep: 'sage', drop: 'rose', maybe: 'amber' };
 const Stars = ({ n }: { n: number }) => <span title={`Priority ${n}/5 (ordering aid only, from your own decisions)`} aria-label={`priority ${n} of 5`} style={{ fontSize: 11, letterSpacing: 1, color: 'var(--amber-ink, #b7791f)' }}>{'★'.repeat(n)}{'☆'.repeat(5 - n)}</span>;
@@ -61,6 +70,7 @@ interface Props {
 export default function Screening({ review, onChanged }: Props) {
   const [stage, setStage] = useState<Stage>('abstract');
   const [view, setView] = useState<RecordView>('undecided');
+  const [list, setList] = useState<List>('mine'); // whose decisions and tags the views and tag filter refer to
   const [order, setOrder] = useState<'' | 'rank'>('');
   const files = useAppStore((s) => s.files);
   const [tag, setTag] = useState('');
@@ -82,7 +92,7 @@ export default function Screening({ review, onChanged }: Props) {
   const load = useCallback(async () => {
     try {
       const aiDisagrees = ai === 'disagree';
-      const res = await reviewsApi.records(review.id, { view, tag: tag || undefined, q: q || undefined, ai: aiDisagrees ? undefined : ai || undefined, aiDisagrees, offset, limit: PAGE, order: order || undefined });
+      const res = await reviewsApi.records(review.id, { list, view, tag: tag || undefined, q: q || undefined, ai: aiDisagrees ? undefined : ai || undefined, aiDisagrees, offset, limit: PAGE, order: order || undefined });
       setPage({ total: res.total, records: res.records });
       setError('');
       return res.records;
@@ -90,7 +100,7 @@ export default function Screening({ review, onChanged }: Props) {
       setError(e instanceof Error ? e.message : String(e));
       return [];
     }
-  }, [review.id, view, tag, ai, q, offset, order]);
+  }, [review.id, list, view, tag, ai, q, offset, order]);
 
   // reload when filters change; pick the first record if nothing valid is selected
   useEffect(() => {
@@ -135,16 +145,16 @@ export default function Screening({ review, onChanged }: Props) {
       const recs = await load();
       // in the "To screen" / "To assess" view the decided record leaves the list: land on the record that took its place
       const viewKey = view.startsWith('ft-') ? view.slice(3) : view;
-      if (view === 'undecided' || view === 'ft-todo' || (viewKey !== 'all' && viewKey !== decision)) setSelectedId(recs[Math.min(i, recs.length - 1)]?.id ?? null);
+      if (list === 'mine' && (view === 'undecided' || view === 'ft-todo' || (viewKey !== 'all' && viewKey !== decision))) setSelectedId(recs[Math.min(i, recs.length - 1)]?.id ?? null);
       else if (i >= 0 && recs[i + 1]) setSelectedId(recs[i + 1].id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
-  }, [detail, busy, page.records, load, onChanged, view, reason, stage]);
+  }, [detail, busy, page.records, load, onChanged, view, list, reason, stage]);
 
-  const switchStage = (s: Stage) => { setStage(s); setView(s === 'fulltext' ? 'ft-todo' : 'undecided'); setOffset(0); setSelectedId(null); };
+  const switchStage = (s: Stage) => { setStage(s); setList('mine'); setView(s === 'fulltext' ? 'ft-todo' : 'undecided'); setOffset(0); setSelectedId(null); };
   const linkPdf = async (fileId: string | null) => {
     if (!detail) return;
     try { await reviewsApi.setPdf(detail.id, fileId); setDetail(await reviewsApi.record(detail.id)); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -154,6 +164,16 @@ export default function Screening({ review, onChanged }: Props) {
     if (!detail) return;
     try {
       setDetail(await reviewsApi.accept(detail.id));
+      onChanged();
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  };
+
+  const showView = (l: List, v: RecordView) => { setList(l); setView(v); setOffset(0); };
+  const clearClaude = async () => {
+    if (!detail || !window.confirm("Remove Claude's decision, tags and notes for this record? Yours are not affected.")) return;
+    try {
+      setDetail(await reviewsApi.clearClaudeEntry(detail.id));
       onChanged();
       await load();
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -214,35 +234,46 @@ export default function Screening({ review, onChanged }: Props) {
           <Button size="sm" variant={stage === 'abstract' ? 'primary' : 'secondary'} onClick={() => switchStage('abstract')}>Title &amp; abstract</Button>
           <Button size="sm" variant={stage === 'fulltext' ? 'primary' : 'secondary'} onClick={() => switchStage('fulltext')}>Full text {counts.keep ? `(${counts.keep})` : ''}</Button>
         </div>
-        <div className="cl-row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+        <div className="cl-row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 6, alignItems: 'center' }} role="group" aria-label="My list">
+          <span className="cl-faint" style={{ fontSize: 11, width: 44 }}>Mine</span>
           {stage === 'abstract'
             ? VIEWS.map((v) => (
-              <Button key={v.id} size="sm" variant={view === v.id ? 'primary' : 'ghost'} onClick={() => { setView(v.id); setOffset(0); }}>
+              <Button key={v.id} size="sm" variant={list === 'mine' && view === v.id ? 'primary' : 'ghost'} onClick={() => showView('mine', v.id)}>
                 {v.label} {countOf(v.key)}
               </Button>
             ))
             : FT_VIEWS.map((v) => (
-              <Button key={v.id} size="sm" variant={view === v.id ? 'primary' : 'ghost'} onClick={() => { setView(v.id); setOffset(0); }}>
+              <Button key={v.id} size="sm" variant={view === v.id ? 'primary' : 'ghost'} onClick={() => showView('mine', v.id)}>
                 {v.label} {counts[v.key] ?? 0}
               </Button>
             ))}
         </div>
+        {stage === 'abstract' && (
+          <div className="cl-row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 8, alignItems: 'center' }} role="group" aria-label="Claude's list">
+            <span className="cl-faint" style={{ fontSize: 11, width: 44 }}>Claude</span>
+            {AI_VIEWS.map((v) => (
+              <Button key={v.id} size="sm" icon={v.id === 'undecided' ? 'spark' : undefined} variant={list === 'ai' && view === v.id ? 'primary' : 'ghost'} onClick={() => showView('ai', v.id)}>
+                {v.label} {counts.ai?.[v.key] ?? 0}
+              </Button>
+            ))}
+          </div>
+        )}
         <SearchField placeholder="Search title, abstract, notes" value={q} onChange={(e) => { setQ(e.target.value); setOffset(0); }} />
         <div className="cl-row" style={{ gap: 6, margin: '8px 0', flexWrap: 'nowrap' }}>
           <select aria-label="Tag filter" value={tag} onChange={(e) => { setTag(e.target.value); setOffset(0); }} style={{ flex: 1, minWidth: 0 }}>
-            <option value="">All tags</option>
+            <option value="">{list === 'ai' ? "All of Claude's tags" : 'All tags'}</option>
             <option value="untagged">Untagged</option>
-            {review.tags.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.count ?? 0})</option>)}
+            {review.tags.map((t) => <option key={t.id} value={t.id}>{t.name} ({(list === 'ai' ? t.aiCount : t.count) ?? 0})</option>)}
           </select>
-          <select aria-label="AI filter" value={ai} onChange={(e) => { setAi(e.target.value); setOffset(0); }} style={{ flex: 1, minWidth: 0 }}>
-            <option value="">Any AI state</option>
-            <option value="none">No AI suggestion</option>
-            <option value="any">Has AI suggestion</option>
-            <option value="keep">AI: keep</option>
-            <option value="drop">AI: drop</option>
-            <option value="maybe">AI: maybe</option>
-            <option value="stale">AI: stale (criteria changed)</option>
-            <option value="disagree">AI disagrees with me</option>
+          <select aria-label="Claude filter" value={ai} onChange={(e) => { setAi(e.target.value); setOffset(0); }} style={{ flex: 1, minWidth: 0 }}>
+            <option value="">Any Claude state</option>
+            <option value="none">Not in Claude's list</option>
+            <option value="any">In Claude's list</option>
+            <option value="keep">Claude: keep</option>
+            <option value="drop">Claude: drop</option>
+            <option value="maybe">Claude: maybe</option>
+            <option value="stale">Claude: stale (criteria changed)</option>
+            <option value="disagree">Claude disagrees with me</option>
           </select>
         </div>
         <select aria-label="Order" value={order} onChange={(e) => { setOrder(e.target.value as '' | 'rank'); setOffset(0); }} style={{ marginBottom: 8 }}>
@@ -252,7 +283,7 @@ export default function Screening({ review, onChanged }: Props) {
         {order === 'rank' && <p className="cl-faint" style={{ fontSize: 11, margin: '0 0 6px' }}>Scores come from your own keep/drop decisions; compute or refresh them on the Overview tab (needs 5 kept and 5 dropped). Unscored records stay last.</p>}
         {error && <div role="alert" style={{ color: 'var(--rose-ink, #b3261e)', fontSize: 12, margin: '4px 0' }}>{error}</div>}
         <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }} role="listbox" aria-label="Records">
-          {page.records.length === 0 && <p className="cl-faint" style={{ fontSize: 13, padding: 8 }}>{view === 'undecided' && !q && !tag && !ai ? 'Nothing left to screen. 🎉' : 'No records match.'}</p>}
+          {page.records.length === 0 && <p className="cl-faint" style={{ fontSize: 13, padding: 8 }}>{view === 'undecided' && !q && !tag && !ai ? (list === 'ai' ? 'Claude has no records left to screen.' : 'Nothing left to screen. 🎉') : 'No records match.'}</p>}
           {page.records.map((r) => (
             <div
               key={r.id}
@@ -269,8 +300,8 @@ export default function Screening({ review, onChanged }: Props) {
                 {r.stars ? <Stars n={r.stars} /> : null}
                 {r.decision && <Tag tone={DECISION_TONE[r.decision]}>{r.decision}</Tag>}
                 {r.ftDecision && <Tag tone={DECISION_TONE[r.ftDecision]} outline>full text: {r.ftDecision}</Tag>}
-                {r.suggestion && <Tag tone="lilac" outline icon="spark">{r.suggestion.decision}{r.suggestion.stale ? ' (stale)' : ''}</Tag>}
-                {r.tags.slice(0, 3).map((t) => <Tag key={t.id} outline>{t.name}</Tag>)}
+                {r.suggestion && <Tag tone="lilac" outline icon="spark">{r.suggestion.decision}{r.suggestion.reason ? ` ${r.suggestion.reason}` : ''}{r.suggestion.stale ? ' (stale)' : ''}</Tag>}
+                {(list === 'ai' ? r.aiTags : r.tags).slice(0, 3).map((t) => <Tag key={t.id} tone={list === 'ai' ? 'lilac' : undefined} outline>{t.name}</Tag>)}
                 {!r.hasAbstract && <Tag tone="stone" outline>no abstract</Tag>}
               </div>
             </div>
@@ -316,20 +347,31 @@ export default function Screening({ review, onChanged }: Props) {
               {sel.hasAbstract ? <Highlighted text={sel.abstract} include={review.includeTerms} exclude={review.excludeTerms} /> : <span className="cl-faint">No abstract in the record. Decide from the title or open the link.</span>}
             </div>
 
-            {sel.suggestion && (
-              <div style={{ border: '1px dashed var(--line)', borderRadius: 10, padding: 10 }}>
+            {(sel.suggestion || sel.aiTags.length > 0 || sel.aiNotes) && (
+              <div role="region" aria-label="Claude's list" style={{ border: '1px dashed var(--line)', borderRadius: 10, padding: 10 }}>
                 <div className="cl-row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Tag tone="lilac" icon="spark">AI suggests {sel.suggestion.decision}</Tag>
-                  {sel.suggestion.confidence != null && <span className="cl-faint" style={{ fontSize: 12 }}>confidence {Math.round(sel.suggestion.confidence * 100)}%</span>}
-                  <span className="cl-faint" style={{ fontSize: 11 }}>{sel.suggestion.source}</span>
-                  {sel.suggestion.stale && <Tag tone="amber">criteria changed since</Tag>}
+                  <Tag tone="lilac" icon="spark">Claude: {sel.suggestion?.decision ?? 'not decided'}</Tag>
+                  {sel.suggestion?.reason && <Tag tone="rose" outline>{sel.suggestion.reason}</Tag>}
+                  {sel.suggestion?.confidence != null && <span className="cl-faint" style={{ fontSize: 12 }}>confidence {Math.round(sel.suggestion.confidence * 100)}%</span>}
+                  {sel.suggestion?.stale && <Tag tone="amber">criteria changed since</Tag>}
                   <span style={{ flex: 1 }} />
-                  {!sel.dupOf && sel.decision !== sel.suggestion.decision && <Button size="sm" onClick={accept}>Accept: {sel.suggestion.decision}</Button>}
+                  {sel.suggestion && !sel.dupOf && sel.decision !== sel.suggestion.decision && <Button size="sm" onClick={accept}>Use as my decision: {sel.suggestion.decision}</Button>}
+                  <Button size="sm" variant="ghost" icon="trash" onClick={clearClaude}>Clear Claude&apos;s entry</Button>
                 </div>
-                <p style={{ fontSize: 13, margin: '6px 0 4px' }}>{sel.suggestion.rationale}</p>
-                <div className="cl-row" style={{ gap: 4, flexWrap: 'wrap' }}>
-                  {sel.suggestion.criteria.map((c) => <Tag key={c.code} tone={c.met === 'yes' ? 'sage' : c.met === 'no' ? 'rose' : 'stone'} outline>{c.code}: {c.met}</Tag>)}
-                </div>
+                {sel.suggestion?.reason && reasonLabel(sel.suggestion.reason) && <p className="cl-faint" style={{ fontSize: 12, margin: '6px 0 0' }}>{sel.suggestion.reason}: {reasonLabel(sel.suggestion.reason)}</p>}
+                {sel.suggestion?.rationale && <p style={{ fontSize: 13, margin: '6px 0 4px' }}>{sel.suggestion.rationale}</p>}
+                {sel.suggestion && (
+                  <div className="cl-row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                    {sel.suggestion.criteria.map((c) => <Tag key={c.code} tone={c.met === 'yes' ? 'sage' : c.met === 'no' ? 'rose' : 'stone'} outline>{c.code}: {c.met}</Tag>)}
+                  </div>
+                )}
+                {sel.aiTags.length > 0 && (
+                  <div className="cl-row" style={{ gap: 4, flexWrap: 'wrap', marginTop: 6, alignItems: 'center' }}>
+                    <span className="cl-faint" style={{ fontSize: 12 }}>Claude&apos;s tags:</span>
+                    {sel.aiTags.map((t) => <Tag key={t.id} tone="lilac" outline>{t.name}</Tag>)}
+                  </div>
+                )}
+                {sel.aiNotes && <p style={{ fontSize: 13, margin: '6px 0 0', whiteSpace: 'pre-wrap' }}><span className="cl-faint">Claude&apos;s notes: </span>{sel.aiNotes}</p>}
               </div>
             )}
 
@@ -352,7 +394,7 @@ export default function Screening({ review, onChanged }: Props) {
             {!sel.dupOf && (
               <div>
                 <div className="cl-row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  {stage === 'fulltext' && <span className="cl-faint" style={{ fontSize: 12 }}>Full-text decision:</span>}
+                  <span className="cl-faint" style={{ fontSize: 12 }}>{stage === 'fulltext' ? 'My full-text decision:' : 'My decision:'}</span>
                   <Button variant={curDecision === 'keep' ? 'primary' : 'secondary'} icon="check" onClick={() => decide('keep')} disabled={busy}>{stage === 'fulltext' ? 'Include' : 'Keep'} <Kbd>K</Kbd></Button>
                   <Button variant={curDecision === 'maybe' ? 'primary' : 'secondary'} icon="flag" onClick={() => decide('maybe')} disabled={busy}>Maybe <Kbd>M</Kbd></Button>
                   <Button variant={curDecision === 'drop' ? 'danger' : 'secondary'} icon="x" onClick={() => decide('drop')} disabled={busy}>{stage === 'fulltext' ? 'Exclude' : 'Drop'} <Kbd>D</Kbd></Button>
@@ -378,7 +420,7 @@ export default function Screening({ review, onChanged }: Props) {
 
             <div>
               <div className="cl-row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                <span className="cl-faint" style={{ fontSize: 12 }}>Tags:</span>
+                <span className="cl-faint" style={{ fontSize: 12 }}>My tags:</span>
                 {review.tags.map((t) => {
                   const on = sel.tags.some((x) => x.id === t.id);
                   return <Button key={t.id} size="sm" variant={on ? 'primary' : 'ghost'} onClick={() => toggleTag(t.id, !on)}>{t.name}</Button>;
@@ -389,7 +431,7 @@ export default function Screening({ review, onChanged }: Props) {
             </div>
 
             <div>
-              <label className="cl-faint" style={{ fontSize: 12 }} htmlFor="rec-notes">Notes <Kbd>N</Kbd></label>
+              <label className="cl-faint" style={{ fontSize: 12 }} htmlFor="rec-notes">My notes <Kbd>N</Kbd></label>
               <textarea id="rec-notes" ref={notesRef} value={notes} rows={4} onChange={(e) => setNotes(e.target.value)} onBlur={saveNotes}
                 placeholder="Why it matters, what to check in the full text…" style={{ width: '100%', resize: 'vertical', boxSizing: 'border-box' }} />
             </div>

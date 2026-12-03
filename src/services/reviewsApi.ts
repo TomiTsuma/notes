@@ -6,8 +6,10 @@ export type Decision = 'keep' | 'drop' | 'maybe';
 export type CriterionKind = 'inclusion' | 'exclusion';
 
 export interface Criterion { code: string; kind: CriterionKind; text: string }
-export interface ReviewTag { id: number; name: string; color: string | null; count?: number }
-export interface Counts { identified: number; duplicates: number; unique: number; undecided: number; keep: number; drop: number; maybe: number; ftTodo?: number; ftKeep?: number; ftMaybe?: number; ftDrop?: number }
+export interface ReviewTag { id: number; name: string; color: string | null; count?: number; aiCount?: number }
+/** Claude's own list, counted separately from the researcher's. */
+export interface AiCounts { undecided: number; keep: number; drop: number; maybe: number; total: number }
+export interface Counts { identified: number; duplicates: number; unique: number; undecided: number; keep: number; drop: number; maybe: number; ftTodo?: number; ftKeep?: number; ftMaybe?: number; ftDrop?: number; ai?: AiCounts }
 
 export interface ReviewSummary {
   id: number;
@@ -28,6 +30,7 @@ export interface Review extends ReviewSummary { criteria: Criterion[]; tags: Rev
 export interface Suggestion {
   source: string;
   decision: Decision;
+  reason: string;
   criteria: { code: string; met: 'yes' | 'no' | 'unclear' }[];
   rationale: string;
   confidence: number | null;
@@ -58,6 +61,8 @@ export interface ReviewRecord {
   dupReason: 'doi' | 'title' | null;
   tags: { id: number; name: string; color: string | null }[];
   suggestion: Suggestion | null;
+  aiTags: { id: number; name: string; color: string | null }[];
+  aiNotes: string;
   ftDecision?: Decision | null;
   ftReason?: string;
   ftAt?: string | null;
@@ -84,7 +89,7 @@ export interface Stats {
   };
   tags: { name: string; count: number }[];
   ranking?: RankInfo;
-  ai: { suggested: number; withoutSuggestion: number; stale: number; compared: number; agreement: number | null; kappa: number | null; aiDropHumanKeep: number; aiKeepHumanDrop: number };
+  ai: { counts: AiCounts; dropReasons: { reason: string; count: number }[]; suggested: number; withoutSuggestion: number; stale: number; compared: number; agreement: number | null; kappa: number | null; aiDropHumanKeep: number; aiKeepHumanDrop: number };
 }
 
 export type RecordView = 'undecided' | 'keep' | 'drop' | 'maybe' | 'all' | 'duplicates' | 'ft-todo' | 'ft-keep' | 'ft-maybe' | 'ft-drop';
@@ -106,7 +111,7 @@ export interface PrismaFlow {
 export interface ChecklistItem { id: number; section: string; title: string; hint: string; manualDone: boolean; note: string; auto: { met: boolean; detail: string } | null; status: 'done' | 'todo' }
 export interface Checklist { items: ChecklistItem[]; done: number; total: number }
 export interface Methods { markdown: string; warnings: string[] }
-export interface RecordQuery { view: RecordView; tag?: string; q?: string; ai?: string; aiDisagrees?: boolean; source?: string; offset?: number; limit?: number; order?: string }
+export interface RecordQuery { list?: 'mine' | 'ai'; view: RecordView; tag?: string; q?: string; ai?: string; aiDisagrees?: boolean; source?: string; offset?: number; limit?: number; order?: string }
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -147,7 +152,7 @@ export const reviewsApi = {
   importFile: (id: number, p: { filename: string; text: string; database: string; method?: 'database' | 'other'; queryText?: string; queryConfirmed?: boolean }) =>
     req<{ searchId: number; rows: number; added: number; duplicates: { doi: number; title: number }; missingDoi: number; missingAbstract: number }>('POST', `/reviews/${id}/import`, p),
   stats: (id: number) => req<Stats>('GET', `/reviews/${id}/stats`),
-  exportUrl: (id: number, view: RecordView | 'all') => `/api/reviews/${id}/export.csv?view=${view}`,
+  exportUrl: (id: number, view: RecordView | 'all', list: 'mine' | 'ai' = 'mine') => `/api/reviews/${id}/export.csv?view=${view}${list === 'ai' ? '&list=ai' : ''}`,
 
   records: (id: number, q: RecordQuery) =>
     req<{ total: number; offset: number; limit: number; records: ReviewRecord[] }>('GET', `/reviews/${id}/records${qs({ ...q })}`),
@@ -156,6 +161,8 @@ export const reviewsApi = {
   setNotes: (rid: number, notes: string) => req<{ id: number; notes: string }>('PUT', `/records/${rid}/notes`, { notes }),
   setTags: (rid: number, p: { add?: (string | number)[]; remove?: (string | number)[] }) => req<{ id: number; name: string; color: string | null }[]>('POST', `/records/${rid}/tags`, p),
   accept: (rid: number) => req<ReviewRecord>('POST', `/records/${rid}/accept-suggestion`),
+  updateClaudeEntry: (rid: number, patch: { decision?: Decision | null; reason?: string; rationale?: string; notes?: string; addTags?: string[]; removeTags?: string[] }) => req<ReviewRecord>('PUT', `/records/${rid}/claude`, patch),
+  clearClaudeEntry: (rid: number) => req<ReviewRecord>('DELETE', `/records/${rid}/claude`),
   unmerge: (rid: number) => req<ReviewRecord>('POST', `/records/${rid}/unmerge`),
 
   // full-text stage, PDF link

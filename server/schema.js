@@ -188,6 +188,20 @@ function initScreeningSchema(db) {
   );
   CREATE INDEX IF NOT EXISTS idx_rs_review ON review_suggestions (review_id, record_id);
 
+  -- Claude's own list (screening/aiList.js): its tags and notes. Its decisions are in review_suggestions. Kept apart
+  -- from the human tables so nothing Claude writes can change the researcher's list.
+  CREATE TABLE IF NOT EXISTS review_ai_record_tags (
+    record_id INTEGER NOT NULL,
+    tag_id INTEGER NOT NULL,
+    PRIMARY KEY (record_id, tag_id)
+  );
+  CREATE TABLE IF NOT EXISTS review_ai_notes (
+    record_id INTEGER PRIMARY KEY,
+    review_id INTEGER NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   -- Which reading-list paper of the linked project became which record (see screening/readingSync.js). Rows stay
   -- when a paper leaves the list or the project is unlinked, so it is never imported into the review twice.
   CREATE TABLE IF NOT EXISTS review_reading_links (
@@ -253,4 +267,5 @@ function initScreeningSchema(db) {
   addColumn('review_records', 'pdf_file_id', 'TEXT'); // id of a Chlio file (the app's own PDF library)
   addColumn('reviews', 'rank_info', "TEXT NOT NULL DEFAULT '{}'");
   addColumn('reviews', 'checklist_json', "TEXT NOT NULL DEFAULT '{}'");
+  addColumn('review_suggestions', 'reason', "TEXT NOT NULL DEFAULT ''"); // primary exclusion reason of Claude's drop
 }

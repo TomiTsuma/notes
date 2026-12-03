@@ -68,6 +68,11 @@ export function createDedupe({ db, tx, requireReview, requireRecord, getRecord, 
       ).run({ id: into.id, abstract: dup.abstract, doi: dup.doi || '', notes: dup.notes, decision: dup.decision, reason: dup.decision_reason, decision_at: dup.decision_at });
       db.prepare('INSERT OR IGNORE INTO review_record_tags (record_id, tag_id) SELECT ?, tag_id FROM review_record_tags WHERE record_id = ?').run(into.id, dup.id);
       db.prepare('DELETE FROM review_record_tags WHERE record_id = ?').run(dup.id);
+      // Claude's list follows the same rule: the survivor keeps its own entry, otherwise it inherits the duplicate's
+      db.prepare('INSERT OR IGNORE INTO review_ai_record_tags (record_id, tag_id) SELECT ?, tag_id FROM review_ai_record_tags WHERE record_id = ?').run(into.id, dup.id);
+      db.prepare('DELETE FROM review_ai_record_tags WHERE record_id = ?').run(dup.id);
+      db.prepare('UPDATE OR IGNORE review_suggestions SET record_id = ? WHERE record_id = ?').run(into.id, dup.id);
+      db.prepare('UPDATE OR IGNORE review_ai_notes SET record_id = ? WHERE record_id = ?').run(into.id, dup.id);
       db.prepare('UPDATE review_records SET dup_of = ? WHERE dup_of = ?').run(into.id, dup.id); // earlier merges follow
       db.prepare("UPDATE review_records SET dup_of = ?, dup_reason = 'manual', decision = NULL, decision_reason = '', decision_at = NULL WHERE id = ?").run(into.id, dup.id);
       db.prepare('DELETE FROM review_rank WHERE record_id = ?').run(dup.id);

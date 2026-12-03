@@ -56,7 +56,7 @@ export function createScreeningRouter(svc) {
 
   // records
   router.get('/reviews/:id/records', wrap((req) => svc.listRecords(req.params.id, {
-    view: req.query.view, tag: req.query.tag, q: req.query.q, searchId: req.query.searchId, source: req.query.source,
+    list: req.query.list, view: req.query.view, tag: req.query.tag, q: req.query.q, searchId: req.query.searchId, source: req.query.source,
     ai: req.query.ai, aiDisagrees: req.query.aiDisagrees === '1', order: req.query.order, limit: req.query.limit, offset: req.query.offset,
   })));
   router.get('/records/:rid', wrap((req) => svc.getRecord(req.params.rid)));
@@ -64,6 +64,14 @@ export function createScreeningRouter(svc) {
   router.put('/records/:rid/notes', wrap((req) => svc.setNotes(req.params.rid, req.body?.notes)));
   router.post('/records/:rid/tags', wrap((req) => svc.setRecordTags(req.params.rid, { add: req.body?.add || [], remove: req.body?.remove || [] })));
   router.post('/records/:rid/accept-suggestion', wrap((req) => svc.acceptSuggestion(req.params.rid)));
+  // Claude's own list for a record. Writing here never touches the researcher's decision, tags or notes.
+  router.put('/records/:rid/claude', wrap((req) => {
+    const { reviewId } = svc.getRecord(req.params.rid);
+    const recordId = Number(req.params.rid);
+    const { decision, reason, rationale, confidence, criteria, notes, addTags = [], removeTags = [] } = req.body || {};
+    return svc.updateAiEntry(reviewId, recordId, { decision, reason, rationale, confidence, criteria, notes, addTags, removeTags });
+  }));
+  router.delete('/records/:rid/claude', wrap((req) => svc.resetAiEntry(req.params.rid)));
   router.post('/records/:rid/unmerge', wrap((req) => svc.unmerge(req.params.rid)));
 
   // full-text stage + linking a record to one of Chlio's PDF files
@@ -137,17 +145,17 @@ export function createScreeningRouter(svc) {
       const review = svc.getReview(req.params.id);
       const rows = [];
       for (let offset = 0; ; offset += 200) {
-        const page = svc.listRecords(review.id, { view: req.query.view || 'all', offset, limit: 200 });
+        const page = svc.listRecords(review.id, { list: req.query.list, view: req.query.view || 'all', offset, limit: 200 });
         rows.push(...page.records);
         if (offset + 200 >= page.total) break;
       }
-      const head = ['id', 'decision', 'reason', 'tags', 'notes', 'title', 'authors', 'year', 'venue', 'doi', 'url', 'source', 'also_in', 'ai_suggestion', 'ai_rationale'];
+      const head = ['id', 'decision', 'reason', 'tags', 'notes', 'title', 'authors', 'year', 'venue', 'doi', 'url', 'source', 'also_in', 'claude_decision', 'claude_reason', 'claude_tags', 'claude_notes', 'claude_rationale'];
       const lines = [head.join(',')];
       for (const r of rows) {
-        lines.push([r.id, r.decision || '', r.decisionReason, r.tags.map((t) => t.name).join('; '), r.notes, r.title, r.authors, r.year ?? '', r.venue, r.doi || '', r.url, r.source || '', r.alsoIn.join('; '), r.suggestion?.decision || '', r.suggestion?.rationale || ''].map(csvCell).join(','));
+        lines.push([r.id, r.decision || '', r.decisionReason, r.tags.map((t) => t.name).join('; '), r.notes, r.title, r.authors, r.year ?? '', r.venue, r.doi || '', r.url, r.source || '', r.alsoIn.join('; '), r.suggestion?.decision || '', r.suggestion?.reason || '', r.aiTags.map((t) => t.name).join('; '), r.aiNotes, r.suggestion?.rationale || ''].map(csvCell).join(','));
       }
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="review-${review.id}-${req.query.view || 'all'}.csv"`);
+      res.setHeader('Content-Disposition', `attachment; filename="review-${review.id}-${req.query.list === 'ai' ? 'claude-' : ''}${req.query.view || 'all'}.csv"`);
       res.send(`﻿${lines.join('\r\n')}\r\n`);
     } catch (e) {
       if (e instanceof ServiceError) return res.status(e.status).json({ error: e.message });

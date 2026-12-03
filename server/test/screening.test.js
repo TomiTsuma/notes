@@ -370,7 +370,7 @@ test('MCP: screening is opt-in; read-only tokens only see read tools; schema sta
   const all = await connect(rw(), '?groups=screening');
   const tools = (await all.listTools()).tools;
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'screening_add_records', 'screening_create_review', 'screening_create_tags', 'screening_criteria', 'screening_get_record', 'screening_get_review', 'screening_import_file', 'screening_link_project', 'screening_next',
+    'screening_add_records', 'screening_clear', 'screening_create_review', 'screening_create_tags', 'screening_criteria', 'screening_get_record', 'screening_get_review', 'screening_import_file', 'screening_link_project', 'screening_next', 'screening_note',
     'screening_prisma_diagram', 'screening_reviews', 'screening_search', 'screening_stats', 'screening_suggest', 'screening_tag',
   ]);
   // rough token budget for the schemas (4 chars per token)
@@ -465,7 +465,8 @@ test('MCP: Claude sets criteria, reads a batch, submits suggestions; the human d
 
   // tags
   assert.match(text(await call(c, 'screening_tag', { review_id: rid, assignments: [{ record_ids: [ids[1]], add: ['docking'] }] })), /1 tag\(s\) added.*New tags created: docking/);
-  assert.match(text(await call(c, 'screening_search', { review_id: rid, tag: 'docking' })), /1 match/);
+  assert.match(text(await call(c, 'screening_search', { review_id: rid, list: 'claude', tag: 'docking' })), /1 match/);
+  assert.match(text(await call(c, 'screening_search', { review_id: rid, tag: 'docking' })), /No records match/, 'the researcher\'s list is untouched');
 });
 
 test('MCP: records can be added one by one or as a file, with provenance the researcher has to confirm', async () => {
@@ -540,4 +541,74 @@ test('MCP: errors from the service are readable tool errors, and write tools are
   assert.match(text(off), /switched off/);
   const readOnly = await connect(ro(), '?groups=screening');
   assert.equal((await call(readOnly, 'screening_suggest', { review_id: rid, criteria_version: 1, suggestions: [] })).isError, true);
+});
+
+test("Claude's list: decisions, reasons, tags and notes via MCP never touch the researcher's list", async () => {
+  const c = await connect(rw(), '?groups=screening');
+  const rid = svc.createReview({ title: 'Two lists' }).id;
+  svc.importFile(rid, { filename: 's.csv', text: SCOPUS_CSV, database: 'Scopus' });
+  svc.addCriterion(rid, { kind: 'exclusion', text: 'Review article' });
+  svc.addCriterion(rid, { kind: 'exclusion', text: 'Not in English' });
+  const [a, b] = svc.listRecords(rid, {}).records.map((r) => r.id);
+  svc.setDecision(a, { decision: 'keep' });
+  svc.setNotes(a, 'my secret note');
+  svc.setRecordTags(a, { add: ['mine only'] });
+  const v = svc.getReview(rid).criteriaVersion;
+
+  // blind: the next batch for Claude still includes records the researcher decided, without their judgement
+  const next = text(await call(c, 'screening_next', { review_id: rid }));
+  assert.equal((next.match(/<record /g) || []).length, 2);
+  assert.doesNotMatch(next, /Human|my secret note|mine only/);
+
+  const bad = await call(c, 'screening_suggest', { review_id: rid, criteria_version: v, suggestions: [{ record_id: a, decision: 'drop', reason: 'E9', rationale: 'x' }] });
+  assert.match(text(bad), /reason must be one criterion code/);
+  await call(c, 'screening_suggest', { review_id: rid, criteria_version: v, suggestions: [{ record_id: a, decision: 'drop', reason: 'e1', criteria: [{ code: 'E1', met: 'yes' }, { code: 'E2', met: 'yes' }], rationale: 'A review' }] });
+  await call(c, 'screening_tag', { review_id: rid, assignments: [{ record_ids: [a, b], add: ['claude tag'] }] });
+  await call(c, 'screening_note', { review_id: rid, notes: [{ record_id: a, note: 'first' }, { record_id: a, note: 'zebra', mode: 'append' }] });
+
+  const rec = svc.getRecord(a);
+  assert.deepEqual([rec.decision, rec.notes, rec.tags.map((t) => t.name)], ['keep', 'my secret note', ['mine only']]);
+  assert.deepEqual([rec.suggestion.decision, rec.suggestion.reason, rec.aiNotes, rec.aiTags.map((t) => t.name)], ['drop', 'E1', 'first\n\nzebra', ['claude tag']]);
+
+  const counts = svc.getReview(rid).counts;
+  assert.deepEqual([counts.keep, counts.drop, counts.undecided], [1, 0, 1]);
+  assert.deepEqual(counts.ai, { undecided: 1, keep: 0, drop: 1, maybe: 0, total: 2 });
+  assert.deepEqual(svc.stats(rid).ai.dropReasons, [{ reason: 'E1', count: 1 }]);
+  assert.deepEqual(svc.stats(rid).flow.dropReasons, []);
+  const tag = svc.getReview(rid).tags.find((t) => t.name === 'claude tag');
+  assert.deepEqual([tag.count, tag.aiCount], [0, 2]);
+
+  // views, tag filter and search refer to the chosen list
+  assert.deepEqual(svc.listRecords(rid, { list: 'ai', view: 'drop' }).records.map((r) => r.id), [a]);
+  assert.equal(svc.listRecords(rid, { view: 'drop' }).total, 0);
+  assert.deepEqual(svc.listRecords(rid, { list: 'ai', view: 'undecided' }).records.map((r) => r.id), [b]);
+  assert.equal(svc.listRecords(rid, { list: 'ai', tag: 'claude tag' }).total, 2);
+  assert.equal(svc.listRecords(rid, { tag: 'claude tag' }).total, 0);
+  assert.equal(svc.listRecords(rid, { list: 'ai', q: 'zebra' }).total, 1);
+  assert.equal(svc.listRecords(rid, { q: 'zebra' }).total, 0);
+  assert.throws(() => svc.listRecords(rid, { list: 'ai', view: 'ft-todo' }), /Claude's list/);
+
+  // accepting copies the one primary reason into the researcher's decision
+  assert.equal(svc.acceptSuggestion(a).decisionReason, 'E1');
+
+  await call(c, 'screening_clear', { review_id: rid, record_ids: [a] });
+  assert.equal(svc.getRecord(a).suggestion, null);
+  assert.equal(svc.getRecord(a).decision, 'drop', 'the researcher\'s decision stays');
+
+  // REST
+  const headers = { Authorization: `Bearer ${rw()}`, 'Content-Type': 'application/json' };
+  const put = await fetch(`${base}/api/records/${b}/claude`, { method: 'PUT', headers, body: JSON.stringify({ decision: 'maybe', notes: 'via REST', addTags: ['rest tag'], removeTags: ['claude tag'] }) });
+  const body = await put.json();
+  assert.deepEqual([body.decision, body.suggestion.decision, body.aiNotes, body.aiTags.map((t) => t.name)], [null, 'maybe', 'via REST', ['rest tag']]);
+  assert.equal((await (await fetch(`${base}/api/reviews/${rid}/records?list=ai&view=maybe`, { headers })).json()).total, 1);
+  const csv = await (await fetch(`${base}/api/reviews/${rid}/export.csv?list=ai&view=maybe`, { headers })).text();
+  assert.match(csv, /claude_decision,claude_reason,claude_tags,claude_notes/);
+  assert.match(csv, /maybe,,rest tag,via REST/);
+
+  // the switch stops every write to Claude's list, but the researcher can still clear it
+  svc.updateReview(rid, { allowAi: false });
+  assert.match(text(await call(c, 'screening_note', { review_id: rid, notes: [{ record_id: b, note: 'x' }] })), /switched off/);
+  assert.match(text(await call(c, 'screening_tag', { review_id: rid, assignments: [{ record_ids: [b], add: ['y'] }] })), /switched off/);
+  const del = await (await fetch(`${base}/api/records/${b}/claude`, { method: 'DELETE', headers })).json();
+  assert.deepEqual([del.suggestion, del.aiNotes, del.aiTags], [null, '', []]);
 });

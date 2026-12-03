@@ -2,8 +2,9 @@
  * MCP tools for literature-review screening (group `screening`, opt-in: /mcp?groups=screening).
  *
  * What Claude can and cannot do here:
- *  - It reads records and the eligibility criteria, and writes SUGGESTIONS (screening_suggest). It cannot set
- *    the human's keep/drop/maybe decision. The researcher accepts or overrides each suggestion in the UI.
+ *  - It reads records and the eligibility criteria, and keeps ITS OWN list: decisions with a primary exclusion
+ *    reason (screening_suggest), tags (screening_tag) and notes (screening_note). No tool writes the researcher's
+ *    decision, tags or notes. screening_next hides the researcher's judgements so the two lists stay independent.
  *  - It may write criteria and tags, and link a project so its reading list feeds the review, because the researcher
  *    asked for those to be manageable from here.
  *  - It may add records (one by one or as an export file). Such searches are marked as entered through MCP, their
@@ -20,7 +21,7 @@ const shortAuthors = (a) => {
   return parts.length > 3 ? `${parts.slice(0, 3).join('; ')} et al.` : parts.join('; ');
 };
 
-function recordBlock(r, { abstract = true } = {}) {
+function recordBlock(r, { abstract = true, human = true } = {}) {
   const attrs = [`id="${r.id}"`, r.year ? `year="${r.year}"` : '', r.source ? `source="${esc(r.source)}"` : '', r.doi ? `doi="${esc(r.doi)}"` : '']
     .filter(Boolean)
     .join(' ');
@@ -30,14 +31,19 @@ function recordBlock(r, { abstract = true } = {}) {
   if (r.keywords) lines.push(`Keywords: ${esc(r.keywords)}`);
   if (abstract) lines.push(`Abstract: ${r.hasAbstract ? esc(r.abstract) : '(none in the record)'}`);
   if (r.alsoIn?.length) lines.push(`Also found in: ${esc(r.alsoIn.join(', '))}`);
-  if (r.decision) lines.push(`Human decision: ${r.decision}${r.decisionReason ? ` (${esc(r.decisionReason)})` : ''}`);
-  if (r.tags?.length) lines.push(`Tags: ${esc(r.tags.map((t) => t.name).join(', '))}`);
-  if (r.notes) lines.push(`Notes: ${esc(r.notes)}`);
-  if (r.suggestion) lines.push(`Earlier AI suggestion: ${r.suggestion.decision}${r.suggestion.stale ? ' (STALE: criteria changed since)' : ''}`);
+  if (human) {
+    if (r.decision) lines.push(`Human decision: ${r.decision}${r.decisionReason ? ` (${esc(r.decisionReason)})` : ''}`);
+    if (r.tags?.length) lines.push(`Human tags: ${esc(r.tags.map((t) => t.name).join(', '))}`);
+    if (r.notes) lines.push(`Human notes: ${esc(r.notes)}`);
+  }
+  if (r.suggestion) lines.push(`Your list: ${r.suggestion.decision}${r.suggestion.reason ? ` (${esc(r.suggestion.reason)})` : ''}${r.suggestion.stale ? ' (STALE: criteria changed since)' : ''}`);
+  if (r.aiTags?.length) lines.push(`Your tags: ${esc(r.aiTags.map((t) => t.name).join(', '))}`);
+  if (r.aiNotes) lines.push(`Your notes: ${esc(r.aiNotes)}`);
   return `<record ${attrs}>\n${lines.join('\n')}\n</record>`;
 }
 
-const countsLine = (c) => `${c.unique} unique records (${c.duplicates} duplicates merged) · keep ${c.keep} · drop ${c.drop} · maybe ${c.maybe} · undecided ${c.undecided}`;
+const countsLine = (c) => `${c.unique} unique records (${c.duplicates} duplicates merged)\nResearcher's list: keep ${c.keep} · drop ${c.drop} · maybe ${c.maybe} · to screen ${c.undecided}` +
+  (c.ai ? `\nYour (Claude's) list: keep ${c.ai.keep} · drop ${c.ai.drop} · maybe ${c.ai.maybe} · to screen ${c.ai.undecided}` : '');
 
 const readingLine = (r) => (r.reading
   ? ` Linked project: ${r.reading.projectName ?? '(deleted project)'} (reading list: ${r.reading.onList} paper(s), ${r.reading.synced} synced${r.reading.noLongerOnList ? `, ${r.reading.noLongerOnList} synced earlier and no longer listed` : ''}).`
@@ -188,7 +194,7 @@ export function registerScreeningTools({ tool, z, text, UserError, svc }) {
 
   tool(G, 'screening_next', {
     title: 'Get the next records to assess',
-    description: `Get a batch of records to assess against the criteria. only=unsuggested (default: undecided records with no AI suggestion yet) | undecided | stale (suggestions made under older criteria) | maybe (records the human marked maybe). ${DATA_NOTE}`,
+    description: `Get a batch of records to assess for your own list; the researcher's decisions, tags and notes are left out. only=unsuggested (default: not yet in your list) | stale (your decisions made under older criteria) | maybe (your maybes) | undecided (not yet in your list and not yet decided by the researcher). ${DATA_NOTE}`,
     input: {
       review_id: REVIEW,
       n: z.number().int().min(1).max(25).optional().describe('Batch size, default 10'),
@@ -199,50 +205,57 @@ export function registerScreeningTools({ tool, z, text, UserError, svc }) {
   }, run(async ({ review_id, n, only = 'unsuggested', max_abstract_chars, order }) => {
     const q = { limit: n || 10, abstractChars: max_abstract_chars ?? 1500, offset: 0 };
     if (order === 'rank') q.order = 'rank';
-    if (only === 'unsuggested') Object.assign(q, { view: 'undecided', ai: 'none' });
-    else if (only === 'undecided') q.view = 'undecided';
-    else if (only === 'maybe') q.view = 'maybe';
-    else Object.assign(q, { view: 'all', ai: 'stale' });
+    if (only === 'unsuggested') Object.assign(q, { list: 'ai', view: 'undecided' });
+    else if (only === 'undecided') Object.assign(q, { view: 'undecided', ai: 'none' });
+    else if (only === 'maybe') Object.assign(q, { list: 'ai', view: 'maybe' });
+    else Object.assign(q, { list: 'ai', view: 'all', ai: 'stale' });
     const page = svc.listRecords(review_id, q);
     if (!page.total) return text(`No ${only} records left in review ${review_id}.`);
     const v = svc.getReview(review_id).criteriaVersion;
-    return text(`${page.total} ${only} record(s) remain; showing ${page.records.length}. Criteria version ${v} (pass it to screening_suggest).\n\n${page.records.map((r) => recordBlock(r, { abstract: (max_abstract_chars ?? 1500) > 0 })).join('\n\n')}`);
+    return text(`${page.total} ${only} record(s) remain; showing ${page.records.length}. Criteria version ${v} (pass it to screening_suggest).\n\n${page.records.map((r) => recordBlock(r, { abstract: (max_abstract_chars ?? 1500) > 0, human: false })).join('\n\n')}`);
   }));
 
   tool(G, 'screening_get_record', {
     title: 'Read one record in full',
-    description: `Full record: abstract, sources, tags, notes, the human's decision if any, and any earlier AI suggestion. ${DATA_NOTE}`,
+    description: `Full record: abstract, sources, the researcher's decision, tags and notes, and your own list entry. While screening, use screening_next instead so you are not influenced by the researcher. ${DATA_NOTE}`,
     input: { record_id: z.number().int() },
   }, run(async ({ record_id }) => text(recordBlock(svc.getRecord(record_id)))));
 
   tool(G, 'screening_search', {
     title: 'Search the records of a review',
-    description: 'Find records by words in the title, abstract, authors, keywords or notes. Optional filters: view (undecided|keep|drop|maybe|all) and tag name. Returns titles only; use screening_get_record for the rest.',
-    input: { review_id: REVIEW, query: z.string().max(200).optional(), view: z.enum(['all', 'undecided', 'keep', 'drop', 'maybe']).optional(), tag: z.string().max(60).optional(), limit: z.number().int().min(1).max(50).optional() },
-  }, run(async ({ review_id, query, view, tag, limit }) => {
-    const page = svc.listRecords(review_id, { q: query, view: view || 'all', tag, limit: limit || 20, abstractChars: 0 });
+    description: 'Find records by words in the title, abstract, authors, keywords or notes. list=mine (default, the researcher\'s) or claude (yours) says whose decisions and tags view and tag filter on. Returns titles only.',
+    input: { review_id: REVIEW, list: z.enum(['mine', 'claude']).optional(), query: z.string().max(200).optional(), view: z.enum(['all', 'undecided', 'keep', 'drop', 'maybe']).optional(), tag: z.string().max(60).optional(), limit: z.number().int().min(1).max(50).optional() },
+  }, run(async ({ review_id, list, query, view, tag, limit }) => {
+    const claude = list === 'claude';
+    const page = svc.listRecords(review_id, { list: claude ? 'ai' : 'mine', q: query, view: view || 'all', tag, limit: limit || 20, abstractChars: 0 });
     if (!page.total) return text('No records match.');
-    return text(`${page.total} match(es), showing ${page.records.length}:\n${page.records.map((r) => `- [${r.id}] ${esc(r.title)} (${r.year ?? 'n.d.'}) · ${r.decision || 'undecided'}${r.tags.length ? ` · tags: ${esc(r.tags.map((t) => t.name).join(', '))}` : ''}`).join('\n')}`);
+    const line = (r) => {
+      const decision = claude ? r.suggestion?.decision : r.decision;
+      const tags = claude ? r.aiTags : r.tags;
+      return `- [${r.id}] ${esc(r.title)} (${r.year ?? 'n.d.'}) · ${decision || 'undecided'}${tags.length ? ` · tags: ${esc(tags.map((t) => t.name).join(', '))}` : ''}`;
+    };
+    return text(`${page.total} match(es) in ${claude ? 'your' : "the researcher's"} list, showing ${page.records.length}:\n${page.records.map(line).join('\n')}`);
   }));
 
   tool(G, 'screening_suggest', {
-    title: 'Submit keep/drop/maybe suggestions', write: true,
-    description: 'Record your assessment of up to 25 records. This is a SUGGESTION for the human to accept in Chlio; it never changes their decision. For each record give decision (keep|drop|maybe), per-criterion findings by code (met: yes|no|unclear), a rationale of one or two sentences, and confidence 0-1. Use maybe, not a guess, when the abstract does not settle a criterion. criteria_version must match screening_get_review.',
+    title: 'Record decisions in your list', write: true,
+    description: 'Record your decisions for up to 25 records in YOUR list; the researcher sees them as a reference and their list never changes. For each record give decision (keep|drop|maybe), for a drop the one primary reason (a criterion code), per-criterion findings by code (met: yes|no|unclear), a rationale of one or two sentences, and confidence 0-1. Sending a record again replaces your decision. Use maybe, not a guess, when the abstract does not settle a criterion. criteria_version must match screening_get_review.',
     input: {
       review_id: REVIEW,
       criteria_version: z.number().int().describe('The criteria version you assessed against'),
       suggestions: z.array(z.object({
         record_id: z.number().int(),
         decision: z.enum(['keep', 'drop', 'maybe']),
+        reason: z.string().max(8).optional().describe('Drop only: the single most decisive failed criterion, e.g. E6'),
         criteria: z.array(z.object({ code: z.string().max(8), met: z.enum(['yes', 'no', 'unclear']) })).max(30).optional(),
         rationale: z.string().max(600),
         confidence: z.number().min(0).max(1).optional(),
       })).min(1).max(25),
     },
   }, run(async ({ review_id, criteria_version, suggestions }) => {
-    const out = svc.suggest(review_id, suggestions.map((s) => ({ recordId: s.record_id, decision: s.decision, criteria: s.criteria, rationale: s.rationale, confidence: s.confidence })), { criteriaVersion: criteria_version });
+    const out = svc.suggest(review_id, suggestions.map((s) => ({ recordId: s.record_id, decision: s.decision, reason: s.reason, criteria: s.criteria, rationale: s.rationale, confidence: s.confidence })), { criteriaVersion: criteria_version });
     const bad = out.rejected.length ? `\nRejected: ${out.rejected.map((r) => `${r.recordId} (${r.error})`).join('; ')}` : '';
-    return text(`Saved ${out.saved} suggestion(s). They appear in Chlio as AI suggestions for the user to accept or override.${bad}`);
+    return text(`Saved ${out.saved} decision(s) in your list. The researcher sees them beside their own.${bad}`);
   }));
 
   const TAG_NAME = z.string().trim().min(1).max(60);
@@ -258,8 +271,8 @@ export function registerScreeningTools({ tool, z, text, UserError, svc }) {
   }));
 
   tool(G, 'screening_tag', {
-    title: 'Assign tags to records', write: true,
-    description: 'Add or remove tags on records, in one call for many records with different tags. Check the existing tags (screening_get_review) first and reuse them. Unknown names in "add" are created unless create_missing=false. All or nothing. Only tag when asked.',
+    title: 'Tag records in your list', write: true,
+    description: 'Add or remove tags on records in YOUR list (the researcher\'s tags never change), in one call for many records with different tags. Check the existing tags (screening_get_review) first and reuse them. Unknown names in "add" are created unless create_missing=false. All or nothing. Only tag when asked.',
     input: {
       review_id: REVIEW,
       assignments: z.array(z.object({
@@ -270,9 +283,24 @@ export function registerScreeningTools({ tool, z, text, UserError, svc }) {
       create_missing: z.boolean().optional().describe('Default true; false = only existing tags'),
     },
   }, run(async ({ review_id, assignments, create_missing }) => {
-    const r = svc.assignTags(review_id, assignments.map((a) => ({ recordIds: a.record_ids, add: a.add, remove: a.remove })), { createMissing: create_missing ?? true });
-    return text(`Updated ${r.records} record(s): ${r.added} tag(s) added, ${r.removed} removed.${r.created.length ? ` New tags created: ${r.created.join(', ')}.` : ''}`);
+    const r = svc.assignTags(review_id, assignments.map((a) => ({ recordIds: a.record_ids, add: a.add, remove: a.remove })), { createMissing: create_missing ?? true, list: 'ai' });
+    return text(`Updated ${r.records} record(s) in your list: ${r.added} tag(s) added, ${r.removed} removed.${r.created.length ? ` New tags created: ${r.created.join(', ')}.` : ''}`);
   }));
+
+  tool(G, 'screening_note', {
+    title: 'Write notes in your list', write: true,
+    description: 'Write notes on records in YOUR list (the researcher\'s notes never change). mode=replace (default; empty note deletes) or append. All or nothing. Only when asked.',
+    input: { review_id: REVIEW, notes: z.array(z.object({ record_id: z.number().int(), note: z.string().max(4000), mode: z.enum(['replace', 'append']).optional() })).min(1).max(25) },
+  }, run(async ({ review_id, notes }) => {
+    const r = svc.setAiNotes(review_id, notes.map((n) => ({ recordId: n.record_id, note: n.note, mode: n.mode })));
+    return text(`Saved notes on ${r.records} record(s) in your list.`);
+  }));
+
+  tool(G, 'screening_clear', {
+    title: 'Remove decisions from your list', write: true, destructive: true,
+    description: 'Return records to "to screen" in YOUR list. Your tags and notes stay. Only when asked.',
+    input: { review_id: REVIEW, record_ids: z.array(z.number().int()).min(1).max(50) },
+  }, run(async ({ review_id, record_ids }) => text(`Cleared ${svc.clearAiDecisions(review_id, record_ids).cleared} decision(s) from your list.`)));
 
   tool(G, 'screening_stats', {
     title: 'Screening progress and PRISMA counts',

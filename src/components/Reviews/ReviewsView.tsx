@@ -223,9 +223,16 @@ ${s.queryText}`) && void patchSearch(s.id, { queryConfirmed: true })}>Confirm</B
 
       {ai && (
         <section>
-          <SectionHeader title="AI suggestions" icon="spark" />
+          <SectionHeader title="Claude's list" icon="spark" />
           <p style={{ fontSize: 13 }}>
-            {ai.suggested} records have a suggestion ({ai.withoutSuggestion} without{ai.stale ? `, ${ai.stale} stale because the criteria changed` : ''}).{' '}
+            Keep <b>{ai.counts.keep}</b> · maybe <b>{ai.counts.maybe}</b> · drop <b>{ai.counts.drop}</b> · to screen <b>{ai.counts.undecided}</b>. A reference only: none of it is counted in your results or the PRISMA diagram.
+          </p>
+          {ai.dropReasons.length > 0 && <p className="cl-faint" style={{ fontSize: 12 }}>Claude&apos;s drop reasons: {ai.dropReasons.map((r) => `${r.reason} × ${r.count}`).join(' · ')}</p>}
+          <div className="cl-row" style={{ gap: 8, marginBottom: 6 }}>
+            <a href={reviewsApi.exportUrl(review.id, 'all', 'ai')}><Button size="sm" icon="download">All records with Claude&apos;s list (CSV)</Button></a>
+          </div>
+          <p style={{ fontSize: 13 }}>
+            {ai.stale ? `${ai.stale} of Claude's decisions are stale because the criteria changed. ` : ''}
             {ai.compared > 0
               ? <>On the {ai.compared} you decided, the AI agreed {Math.round((ai.agreement ?? 0) * 100)}% of the time (kappa {ai.kappa ?? 'n/a'}). It said <b>drop</b> where you kept {ai.aiDropHumanKeep}×, and <b>keep</b> where you dropped {ai.aiKeepHumanDrop}×.</>
               : 'Once you have decided some of them, agreement with your decisions appears here.'}
@@ -394,7 +401,7 @@ function Setup({ review, onChanged }: { review: Review; onChanged: () => void })
           <span style={{ fontSize: 13 }}>Allow AI suggestions for this review</span>
         </div>
         <p className="cl-faint" style={{ fontSize: 12, marginTop: 6 }}>
-          Connect Claude Desktop to <code>https://chlio.ereuna.org/mcp?groups=screening</code> with an access token. It can read the criteria and records and file suggestions (keep/drop/maybe with a rationale per criterion). Suggestions are shown beside each record; they never change your decision until you accept one.
+          Connect Claude Desktop with an access token and include <code>screening</code> in the connector&apos;s groups. Claude keeps its own list (decisions with a reason, tags and notes), shown in the second row on the Screen tab. It never changes your decisions, tags or notes.
         </p>
       </section>
     </div>
