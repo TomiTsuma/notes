@@ -1,23 +1,34 @@
 /**
- * Paper writing planner: a paper is a tree of sections; each section holds paragraph plans; each paragraph holds
- * sentence plans; any of them can carry citations. The browser, the REST API and the MCP tools all use this service.
+ * Paper writing planner. A paper is a tree of sections. Each section has:
+ *   - a `plan`: a multi-line outline of what to write (what to cover and in what order, the evidence to use, what to
+ *     cite, the transitions). Claude plans, the researcher edits.
+ *   - `figures`: the figures, diagrams and tables the section should contain, each with what it must show.
+ *   - a `draft`: the researcher's own prose. Only the browser writes it (Claude can read it to give feedback).
+ * Underneath, a section can still carry an optional paragraph-by-paragraph and sentence-by-sentence breakdown, and any
+ * of those can carry citations. The browser, the REST API and the MCP tools all use this service.
  *
- * Plans, not prose: a paragraph has a `point` (what it must establish), a `role`, the `evidence` it needs and,
- * optionally, draft `text`. Citations point at a reading-list paper, a screened record of a literature review,
- * a Zotero item key, a DOI, or are a marked gap ("citation needed").
+ * Citations point at a reading-list paper, a screened record of a literature review, a Zotero item key, a DOI, or are
+ * a marked gap ("citation needed"). Export: Markdown (plan or draft) and a Word document built on the paper's template.
  */
 import { createStateStore } from '../stateStore.js';
 import { ServiceError } from '../screening/service.js';
 import { parseDocxTemplate } from './docxTemplate.js';
+import { detectStyleProfile, renderDocx, wordsIn } from './docxExport.js';
 import { BUILTIN_TEMPLATES } from './templates.js';
 
 export const ROLES = ['context', 'definition', 'claim', 'evidence', 'method', 'result', 'comparison', 'counterpoint', 'limitation', 'transition', 'summary'];
 export const SECTION_STATUS = ['planned', 'drafting', 'done'];
 export const CITE_KINDS = ['reading', 'record', 'zotero', 'doi', 'other'];
+export const FIGURE_KINDS = ['figure', 'diagram', 'table', 'chart', 'equation', 'other'];
+export const FIGURE_STATUS = ['planned', 'made'];
 /** Roles whose point needs a source behind it. */
 const NEEDS_SOURCE = new Set(['claim', 'evidence', 'result', 'comparison', 'counterpoint']);
 const MAX_NODES_PER_CALL = 400;
 const MAX_OPS = 100;
+const PLAN_MAX = 20000;      // a section plan is a page or two of outline
+const DRAFT_MAX = 300000;
+/** A plan this short is a label, not a plan. */
+const THIN_PLAN_WORDS = 25;
 
 const clip = (v, n) => String(v ?? '').trim().slice(0, n);
 const opt = (v, n) => (v === undefined ? undefined : clip(v, n));
@@ -52,8 +63,8 @@ export function createWritingService(db) {
   // ------------------------------------------------------------------------------------------ templates
   const parseTree = (json) => { try { return JSON.parse(json); } catch { return []; } };
   function listTemplates() {
-    const own = db.prepare('SELECT id, name, source FROM writing_templates ORDER BY id DESC').all().map((t) => ({ id: `t${t.id}`, name: t.name, source: t.source || 'imported' }));
-    return [...BUILTIN_TEMPLATES.map((t) => ({ id: t.id, name: t.name, source: 'built-in' })), ...own];
+    const own = db.prepare('SELECT id, name, source, file IS NOT NULL AS has_file FROM writing_templates ORDER BY id DESC').all().map((t) => ({ id: `t${t.id}`, name: t.name, source: t.source || 'imported', wordExport: !!t.has_file }));
+    return [...BUILTIN_TEMPLATES.map((t) => ({ id: t.id, name: t.name, source: 'built-in', wordExport: false })), ...own];
   }
   function templateById(id) {
     const b = BUILTIN_TEMPLATES.find((t) => t.id === id);
@@ -61,7 +72,7 @@ export function createWritingService(db) {
     const m = /^t(\d+)$/.exec(String(id || ''));
     const row = m && db.prepare('SELECT * FROM writing_templates WHERE id = ?').get(Number(m[1]));
     if (!row) throw new ServiceError(`No template "${id}". Call writing_templates to list them.`, 404);
-    return { id, name: row.name, tree: parseTree(row.tree_json), ...parseTree(row.meta_json || '{}') };
+    return { id, name: row.name, tree: parseTree(row.tree_json), file: row.file || null, styles: parseTree(row.styles_json || '{}'), ...parseTree(row.meta_json || '{}') };
   }
   /** Imports a Word template (base64 of the .docx / .dotx bytes). */
   function importTemplate({ name, filename, base64 }) {
@@ -73,10 +84,25 @@ export function createWritingService(db) {
       throw new ServiceError(`Could not read ${filename || 'the template'}: ${e.message}`);
     }
     const label = clip(name || filename || 'Imported template', 120).replace(/\.(docx|dotx)$/i, '');
-    const id = db.prepare('INSERT INTO writing_templates (name, source, tree_json, meta_json) VALUES (?, ?, ?, ?)').run(label, clip(filename, 200), JSON.stringify(parsed.tree), '{}').lastInsertRowid;
-    return { id: `t${id}`, name: label, sections: countTree(parsed.tree) };
+    const file = Buffer.from(base64, 'base64');
+    let styles = {};
+    try { styles = detectStyleProfile(file); } catch { /* export falls back to detecting again, or to the default layout */ }
+    const id = db.prepare('INSERT INTO writing_templates (name, source, tree_json, meta_json, file, styles_json) VALUES (?, ?, ?, ?, ?, ?)').run(label, clip(filename, 200), JSON.stringify(parsed.tree), '{}', file, JSON.stringify(styles)).lastInsertRowid;
+    return { id: `t${id}`, name: label, sections: countTree(parsed.tree), styles };
   }
   const countTree = (tree) => tree.reduce((n, s) => n + 1 + countTree(s.children || []), 0);
+  /** Chooses the Word template a paper exports into. templateId null/'' goes back to the plain default layout. */
+  function attachTemplate(docId, templateId) {
+    const d = requireDoc(docId);
+    if (!templateId) {
+      db.prepare("UPDATE writing_docs SET template_ref = '', updated_at = datetime('now') WHERE id = ?").run(d.id);
+      return getDoc(d.id);
+    }
+    const t = templateById(templateId);
+    if (!t.file) throw new ServiceError(`"${t.name}" is a built-in structure with no Word file. Import the journal's .dotx or .docx in the New paper dialog (or here) and attach that.`);
+    db.prepare("UPDATE writing_docs SET template_ref = ?, updated_at = datetime('now') WHERE id = ?").run(String(templateId), d.id);
+    return getDoc(d.id);
+  }
 
   // ------------------------------------------------------------------------------------------ documents
   function createDoc({ title, template, paperType, venue, audience, thesis, wordTarget, citationStyle, projectId, reviewId }) {
@@ -87,10 +113,10 @@ export function createWritingService(db) {
     return tx(() => {
       const id = db
         .prepare(
-          `INSERT INTO writing_docs (title, project_id, review_id, template_name, paper_type, venue, audience, thesis, word_target, citation_style)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO writing_docs (title, project_id, review_id, template_name, template_ref, paper_type, venue, audience, thesis, word_target, citation_style)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(t, projectId || null, reviewId ? Number(reviewId) : null, tpl?.name || '', clip(paperType || tpl?.paperType, 80), clip(venue || tpl?.venue, 200), clip(audience, 500), clip(thesis, 2000), Number(wordTarget) > 0 ? Number(wordTarget) : null, clip(citationStyle || tpl?.citationStyle, 200)).lastInsertRowid;
+        .run(t, projectId || null, reviewId ? Number(reviewId) : null, tpl?.name || '', tpl?.file ? String(template) : '', clip(paperType || tpl?.paperType, 80), clip(venue || tpl?.venue, 200), clip(audience, 500), clip(thesis, 2000), Number(wordTarget) > 0 ? Number(wordTarget) : null, clip(citationStyle || tpl?.citationStyle, 200)).lastInsertRowid;
       if (tpl) addTemplateSections(id, null, tpl.tree);
       return getDoc(id);
     })();
@@ -112,20 +138,25 @@ export function createWritingService(db) {
         `SELECT (SELECT COUNT(*) FROM writing_sections WHERE doc_id = @d) AS sections,
                 (SELECT COUNT(*) FROM writing_units WHERE doc_id = @d AND level = 'paragraph') AS paragraphs,
                 (SELECT COUNT(*) FROM writing_units WHERE doc_id = @d AND level = 'sentence') AS sentences,
-                (SELECT COUNT(*) FROM writing_citations WHERE doc_id = @d AND status = 'needed') AS neededCitations`
+                (SELECT COUNT(*) FROM writing_citations WHERE doc_id = @d AND status = 'needed') AS neededCitations,
+                (SELECT COUNT(*) FROM writing_figures WHERE doc_id = @d) AS figures,
+                (SELECT COUNT(*) FROM writing_figures WHERE doc_id = @d AND status = 'made') AS figuresMade,
+                (SELECT COUNT(*) FROM writing_sections WHERE doc_id = @d AND plan <> '') AS planned,
+                (SELECT COUNT(*) FROM writing_sections WHERE doc_id = @d AND draft <> '') AS drafted`
       )
       .get({ d: d.id });
-    return shapeDoc(d, c);
+    const words = db.prepare("SELECT draft FROM writing_sections WHERE doc_id = ? AND draft <> ''").all(d.id).reduce((n, r) => n + wordsIn(r.draft), 0);
+    return shapeDoc(d, { ...c, words });
   }
   const shapeDoc = (d, counts) => ({
-    id: d.id, title: d.title, projectId: d.project_id, reviewId: d.review_id, template: d.template_name, paperType: d.paper_type,
+    id: d.id, title: d.title, projectId: d.project_id, reviewId: d.review_id, template: d.template_name, templateRef: d.template_ref || '', paperType: d.paper_type,
     venue: d.venue, audience: d.audience, thesis: d.thesis, wordTarget: d.word_target, citationStyle: d.citation_style,
     createdAt: d.created_at, updatedAt: d.updated_at, counts,
   });
   function deleteDoc(id) {
     const d = requireDoc(id);
     tx(() => {
-      for (const t of ['writing_citations', 'writing_units', 'writing_sections']) db.prepare(`DELETE FROM ${t} WHERE doc_id = ?`).run(d.id);
+      for (const t of ['writing_citations', 'writing_units', 'writing_figures', 'writing_sections']) db.prepare(`DELETE FROM ${t} WHERE doc_id = ?`).run(d.id);
       db.prepare('DELETE FROM writing_docs WHERE id = ?').run(d.id);
     })();
     return { deleted: d.id };
@@ -179,6 +210,11 @@ export function createWritingService(db) {
     const sections = db.prepare('SELECT * FROM writing_sections WHERE doc_id = ? ORDER BY parent_id IS NOT NULL, parent_id, position, id').all(d.id);
     const units = db.prepare('SELECT * FROM writing_units WHERE doc_id = ? ORDER BY position, id').all(d.id);
     const cites = db.prepare('SELECT * FROM writing_citations WHERE doc_id = ? ORDER BY id').all(d.id).map((c) => resolveCitation(c, state));
+    const figs = new Map();
+    for (const f of db.prepare('SELECT * FROM writing_figures WHERE doc_id = ? ORDER BY position, id').all(d.id)) {
+      if (!figs.has(f.section_id)) figs.set(f.section_id, []);
+      figs.get(f.section_id).push({ id: f.id, sectionId: f.section_id, position: f.position, kind: f.kind, title: f.title, description: f.description, status: f.status });
+    }
     const citesOf = (key, v) => cites.filter((c) => c[key] === v);
     const shapeUnit = (u) => ({ id: u.id, sectionId: u.section_id, parentId: u.parent_id, level: u.level, position: u.position, role: u.role, point: u.point, text: u.text, evidence: u.evidence, status: u.status, citations: citesOf('unitId', u.id) });
     const kids = new Map();
@@ -202,6 +238,7 @@ export function createWritingService(db) {
     }
     const build = (s) => ({
       id: s.id, parentId: s.parent_id, position: s.position, title: s.title, purpose: s.purpose, guidance: s.guidance, wordTarget: s.word_target, status: s.status, notes: s.notes,
+      plan: s.plan, draft: s.draft, draftWords: wordsIn(s.draft), figures: figs.get(s.id) || [],
       citations: citesOf('sectionId', s.id), paragraphs: paras.get(s.id) || [], children: (byParent.get(s.id) || []).map(build),
     });
     return { ...docSummary(d), sections: (byParent.get(0) || []).map(build) };
@@ -221,11 +258,26 @@ export function createWritingService(db) {
     return id;
   }
 
+  function insertFigure(d, sectionId, f) {
+    const kind = one(f.kind || 'figure', FIGURE_KINDS, 'Figure kind');
+    const title = clip(f.title, 300);
+    const description = clip(f.description, 3000);
+    if (!title && !description) throw new ServiceError('A figure needs a title or a description of what it must show.');
+    const status = one(f.status || 'planned', FIGURE_STATUS, 'Figure status');
+    const pos = nextPos('writing_figures', 'section_id = ?', [sectionId]);
+    return db.prepare('INSERT INTO writing_figures (doc_id, section_id, position, kind, title, description, status) VALUES (?, ?, ?, ?, ?, ?, ?)').run(d.id, sectionId, pos, kind, title, description, status).lastInsertRowid;
+  }
+  function requireFigure(docId, id) {
+    const f = db.prepare('SELECT * FROM writing_figures WHERE id = ? AND doc_id = ?').get(Number(id), Number(docId));
+    if (!f) throw new ServiceError(`No figure ${id} in writing space ${docId}.`, 404);
+    return f;
+  }
+
   /** Counts every node in a nested plan so one call cannot flood the database. */
   function planSize(sections) {
     let n = 0;
     for (const s of sections) {
-      n += 1 + (s.citations?.length || 0) + planSize(s.children || []);
+      n += 1 + (s.citations?.length || 0) + (s.figures?.length || 0) + planSize(s.children || []);
       for (const p of s.paragraphs || []) n += 1 + (p.citations?.length || 0) + (p.sentences || []).reduce((m, x) => m + 1 + (x.citations?.length || 0), 0);
     }
     return n;
@@ -235,10 +287,11 @@ export function createWritingService(db) {
       const title = clip(s.title, 200);
       if (!title) throw new ServiceError('Every section needs a title.');
       const sid = db
-        .prepare('INSERT INTO writing_sections (doc_id, parent_id, position, title, purpose, guidance, word_target, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(d.id, parentId, nextPos('writing_sections', 'doc_id = ? AND parent_id IS ?', [d.id, parentId]), title, clip(s.purpose, 1000), clip(s.guidance, 2000), Number(s.wordTarget) > 0 ? Number(s.wordTarget) : null, clip(s.notes, 4000)).lastInsertRowid;
+        .prepare('INSERT INTO writing_sections (doc_id, parent_id, position, title, purpose, plan, guidance, word_target, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(d.id, parentId, nextPos('writing_sections', 'doc_id = ? AND parent_id IS ?', [d.id, parentId]), title, clip(s.purpose, 1000), clip(s.plan, PLAN_MAX), clip(s.guidance, 2000), Number(s.wordTarget) > 0 ? Number(s.wordTarget) : null, clip(s.notes, 4000)).lastInsertRowid;
       counter.sections++;
       addCitations(d.id, { sectionId: sid }, s.citations);
+      for (const f of s.figures || []) { insertFigure(d, sid, f); counter.figures = (counter.figures || 0) + 1; }
       for (const p of s.paragraphs || []) {
         const pid = insertUnit(d, sid, null, 'paragraph', p);
         counter.paragraphs++;
@@ -260,15 +313,22 @@ export function createWritingService(db) {
       if (parentSectionId !== null) requireSection(d.id, parentSectionId);
       if (mode === 'replace') {
         const doomed = db.prepare('SELECT id FROM writing_sections WHERE doc_id = ? AND parent_id IS ?').all(d.id, parentSectionId);
+        const written = doomed.reduce((n, x) => n + draftedIn(x.id), 0);
+        if (written) throw new ServiceError(`${written} section(s) under this place contain the researcher's own writing, and mode=replace would delete it. Use mode=append, or edit the plans with writing_edit.`);
         for (const s of doomed) removeSection(d.id, s.id);
         if (parentSectionId !== null) removeParagraphs(d.id, parentSectionId);
       }
       if (thesis !== undefined || audience !== undefined) updateDoc(d, { thesis, audience });
-      const counter = { sections: 0, paragraphs: 0, sentences: 0 };
+      const counter = { sections: 0, paragraphs: 0, sentences: 0, figures: 0 };
       insertSections(d, parentSectionId, sections, counter);
       touch(d.id);
       return counter;
     })();
+  }
+  /** How many sections in this subtree (the section itself included) hold prose the researcher wrote. */
+  function draftedIn(sectionId) {
+    const own = db.prepare("SELECT COUNT(*) AS n FROM writing_sections WHERE id = ? AND draft <> ''").get(sectionId).n;
+    return own + db.prepare('SELECT id FROM writing_sections WHERE parent_id = ?').all(sectionId).reduce((n, c) => n + draftedIn(c.id), 0);
   }
   function removeParagraphs(docId, sectionId) {
     const ids = db.prepare('SELECT id FROM writing_units WHERE section_id = ?').all(sectionId).map((u) => u.id);
@@ -279,6 +339,7 @@ export function createWritingService(db) {
     for (const c of db.prepare('SELECT id FROM writing_sections WHERE parent_id = ?').all(sectionId)) removeSection(docId, c.id);
     removeParagraphs(docId, sectionId);
     db.prepare('DELETE FROM writing_citations WHERE section_id = ?').run(sectionId);
+    db.prepare('DELETE FROM writing_figures WHERE section_id = ?').run(sectionId);
     db.prepare('DELETE FROM writing_sections WHERE id = ?').run(sectionId);
   }
   const renumber = (table, where, args) => {
@@ -290,16 +351,45 @@ export function createWritingService(db) {
     ids.forEach((x, i) => db.prepare(`UPDATE ${table} SET position = ? WHERE id = ?`).run(i + 1, x));
   }
 
-  /** One edit. Used by the browser and by writing_edit; every id is checked against the writing space. */
-  function applyOp(d, o) {
+  /**
+   * One edit. Used by the browser and by writing_edit; every id is checked against the writing space.
+   * ctx.allowDraft is true only for the browser: the section draft is the researcher's own writing.
+   */
+  function applyOp(d, o, ctx = {}) {
     switch (o.op) {
       case 'doc': updateDoc(d, o); return;
       case 'section': {
         const s = requireSection(d.id, o.id);
-        db.prepare('UPDATE writing_sections SET title=?, purpose=?, guidance=?, word_target=?, status=?, notes=? WHERE id=?').run(
-          o.title !== undefined ? clip(o.title, 200) || s.title : s.title, opt(o.purpose, 1000) ?? s.purpose, opt(o.guidance, 2000) ?? s.guidance,
+        if (o.draft !== undefined && !ctx.allowDraft) throw new ServiceError('The section draft is written by the researcher in Chlio and cannot be set through this tool. Put guidance for them in the section plan instead.');
+        db.prepare('UPDATE writing_sections SET title=?, purpose=?, plan=?, draft=?, guidance=?, word_target=?, status=?, notes=? WHERE id=?').run(
+          o.title !== undefined ? clip(o.title, 200) || s.title : s.title, opt(o.purpose, 1000) ?? s.purpose, opt(o.plan, PLAN_MAX) ?? s.plan,
+          // the draft keeps its line breaks and indentation: only the ends are trimmed
+          o.draft === undefined ? s.draft : String(o.draft).replace(/\r\n?/g, '\n').slice(0, DRAFT_MAX),
+          opt(o.guidance, 2000) ?? s.guidance,
           o.wordTarget === undefined ? s.word_target : Number(o.wordTarget) > 0 ? Number(o.wordTarget) : null,
           o.status === undefined ? s.status : one(o.status, SECTION_STATUS, 'status'), opt(o.notes, 4000) ?? s.notes, s.id);
+        return;
+      }
+      case 'add_figure': {
+        const sec = requireSection(d.id, o.sectionId);
+        insertFigure(d, sec.id, o);
+        return;
+      }
+      case 'figure': {
+        const f = requireFigure(d.id, o.id);
+        if (o.title === undefined && o.description === undefined && o.kind === undefined && o.status === undefined) throw new ServiceError('figure needs at least one of kind, title, description, status.');
+        const title = opt(o.title, 300) ?? f.title;
+        const description = opt(o.description, 3000) ?? f.description;
+        if (!title && !description) throw new ServiceError('A figure needs a title or a description of what it must show.');
+        db.prepare('UPDATE writing_figures SET kind=?, title=?, description=?, status=? WHERE id=?').run(
+          o.kind === undefined ? f.kind : one(o.kind, FIGURE_KINDS, 'Figure kind'), title, description,
+          o.status === undefined ? f.status : one(o.status, FIGURE_STATUS, 'Figure status'), f.id);
+        return;
+      }
+      case 'delete_figure': db.prepare('DELETE FROM writing_figures WHERE id = ?').run(requireFigure(d.id, o.id).id); return;
+      case 'move_figure': {
+        const f = requireFigure(d.id, o.id);
+        moveTo('writing_figures', 'section_id = ?', [f.section_id], f.id, o.position);
         return;
       }
       case 'add_section': {
@@ -316,7 +406,13 @@ export function createWritingService(db) {
         moveTo('writing_sections', 'doc_id = ? AND parent_id IS ?', [d.id, parent], s.id, o.position ?? 9999);
         return;
       }
-      case 'delete_section': removeSection(d.id, requireSection(d.id, o.id).id); return;
+      case 'delete_section': {
+        const sec = requireSection(d.id, o.id);
+        const written = draftedIn(sec.id);
+        if (written && !ctx.allowDraft) throw new ServiceError(`"${sec.title}" (or a subsection) contains the researcher's own writing, which cannot be deleted through this tool. The researcher can delete it in Chlio.`);
+        removeSection(d.id, sec.id);
+        return;
+      }
       case 'add_paragraphs': {
         const s = requireSection(d.id, o.sectionId);
         for (const p of o.paragraphs || []) {
@@ -373,13 +469,13 @@ export function createWritingService(db) {
       default: throw new ServiceError(`Unknown op "${o.op}".`);
     }
   }
-  function applyEdits(docId, ops) {
+  function applyEdits(docId, ops, ctx = {}) {
     const d = requireDoc(docId);
     if (!Array.isArray(ops) || !ops.length) throw new ServiceError('No edits given.');
     if (ops.length > MAX_OPS) throw new ServiceError(`At most ${MAX_OPS} edits per call.`);
     tx(() => {
       for (const [i, o] of ops.entries()) {
-        try { applyOp(requireDoc(d.id), o); } catch (e) { if (e instanceof ServiceError) e.message = `Edit ${i + 1} (${o.op}): ${e.message} Nothing was changed.`; throw e; }
+        try { applyOp(requireDoc(d.id), o, ctx); } catch (e) { if (e instanceof ServiceError) e.message = `Edit ${i + 1} (${o.op}): ${e.message} Nothing was changed.`; throw e; }
       }
       touch(d.id);
     })();
@@ -398,8 +494,13 @@ export function createWritingService(db) {
       for (const s of sections) {
         const here = [...trail, s.title].join(' > ');
         const leaf = !s.children.length;
-        if (leaf && !s.paragraphs.length) flag('high', here, 'No paragraph plan yet.');
-        if (!s.purpose && (leaf || s.paragraphs.length)) flag('medium', here, 'No purpose: what this section must achieve for the argument.');
+        const planWords = wordsIn(s.plan);
+        if (leaf && !planWords && !s.paragraphs.length) flag('high', here, 'No plan yet: write what this section must cover, in order, with the evidence, citations and figures it needs.');
+        else if (leaf && planWords && planWords < THIN_PLAN_WORDS && !s.paragraphs.length) flag('medium', here, `The plan is only ${planWords} word(s): a plan should list what to cover, in order, plus evidence, citations and figures.`);
+        if (!s.purpose && !planWords && (leaf || s.paragraphs.length)) flag('medium', here, 'No purpose: what this section must achieve for the argument.');
+        for (const f of s.figures) if (f.status === 'planned') flag('info', here, `Planned ${f.kind} not made yet: ${f.title || f.description.slice(0, 60)}.`);
+        if (s.status === 'done' && leaf && !s.draft) flag('medium', here, 'Marked done, but nothing has been written in this section.');
+        if (s.wordTarget && s.draftWords > 0 && s.draftWords < s.wordTarget * 0.5) flag('info', here, `Written ${s.draftWords} of about ${s.wordTarget} words.`);
         for (const p of s.paragraphs) {
           const tag = `${here} > paragraph ${p.position}`;
           if (!p.point) flag('medium', tag, 'Paragraph has draft text but no stated point.');
@@ -420,6 +521,36 @@ export function createWritingService(db) {
     return { counts: doc.counts, neededCitations: needed, issues, ready: !issues.some((i) => i.severity === 'high' || i.severity === 'medium') && !needed };
   }
 
+  // ------------------------------------------------------------------------------------------ Word export
+  /** One reference line per distinct source cited anywhere in the paper. Only sources with known details are listed. */
+  function referenceLines(doc) {
+    const seen = new Map();
+    const take = (c) => {
+      if (c.status !== 'cited' || c.missing) return;
+      const key = `${c.kind}:${c.ref || c.label}`;
+      if (seen.has(key)) return;
+      const r = c.resolved;
+      const line = r ? `${r.authors ? `${r.authors} ` : ''}${r.year ? `(${r.year}). ` : ''}${r.title}.${r.doi ? ` doi:${r.doi}` : ''}`.replace(/\s+/g, ' ').trim()
+        : c.kind === 'doi' ? `${c.label ? `${c.label}. ` : ''}doi:${c.ref}` : c.label || c.ref;
+      if (line) seen.set(key, line);
+    };
+    const walk = (sections) => { for (const s of sections) { s.citations.forEach(take); for (const p of s.paragraphs) { p.citations.forEach(take); p.sentences.forEach((x) => x.citations.forEach(take)); } walk(s.children); } };
+    walk(doc.sections);
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  }
+  /** The paper as a .docx: the researcher's drafts in the attached Word template's own styles (default layout if none). */
+  function exportDocx(docId) {
+    const doc = getDoc(docId);
+    let template = null;
+    let profile = null;
+    if (doc.templateRef) {
+      try { const t = templateById(doc.templateRef); template = t.file || null; profile = t.styles || null; } catch { /* template was deleted: use the default layout */ }
+    }
+    const buffer = renderDocx({ doc, template, profile, references: referenceLines(doc) });
+    const base = doc.title.normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || `paper-${doc.id}`;
+    return { buffer, filename: `${base}.docx`, usedTemplate: !!template };
+  }
+
   const citeText = (c) => (c.resolved ? `${c.resolved.authors?.split(/[,;]/)[0] || 'Unknown'}${c.resolved.year ? ` ${c.resolved.year}` : ''}` : c.status === 'needed' ? `NEEDED: ${c.label}` : c.label || c.ref);
   /** mode 'plan': the full plan with arguments and citations. mode 'draft': the prose written so far, in order. */
   function exportMarkdown(docId, mode = 'plan') {
@@ -437,10 +568,15 @@ export function createWritingService(db) {
         if (mode === 'plan') {
           if (s.purpose) out.push(`*Purpose: ${s.purpose}*`, '');
           if (s.wordTarget) out.push(`*Target: about ${s.wordTarget} words*`, '');
+          if (s.plan) out.push(s.plan, '');
+          if (s.figures.length) out.push('**Figures and diagrams**', '', ...s.figures.map((f) => `- ${f.kind}${f.status === 'made' ? ' (made)' : ''}: ${f.title ? `**${f.title}**. ` : ''}${f.description}`.trim()), '');
           if (s.citations.length) out.push(`Section sources:${cites(s.citations)}`, '');
+        } else if (s.draft) {
+          out.push(s.draft, '');
         }
         s.paragraphs.forEach((p, i) => {
           if (mode === 'draft') {
+            if (s.draft) return; // the section's own draft is already in, do not mix in paragraph-level scraps
             const prose = p.text || p.sentences.map((x) => x.text).filter(Boolean).join(' ');
             if (prose) out.push(prose, '');
             return;
@@ -457,5 +593,5 @@ export function createWritingService(db) {
     return `${out.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
   }
 
-  return { listTemplates, importTemplate, createDoc, listDocs, getDoc, deleteDoc, applyPlan, applyEdits, check, exportMarkdown, ROLES };
+  return { listTemplates, importTemplate, attachTemplate, createDoc, listDocs, getDoc, deleteDoc, applyPlan, applyEdits, check, exportMarkdown, exportDocx, ROLES };
 }

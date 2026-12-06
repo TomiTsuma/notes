@@ -154,7 +154,7 @@ test('MCP: Claude builds a complete plan down to sentences with citations, then 
   // checks
   const chk = text(await call(c, 'writing_check', { doc_id: did }));
   assert.match(chk, /1 citation gaps/);
-  assert.match(chk, /\[high\] Research article \(IMRaD\)|\[high\].*No paragraph plan yet/);
+  assert.match(chk, /\[high\].*No plan yet/);
   assert.doesNotMatch(chk, /No central argument/);
 
   // edits: fill the gap, reorder, change a paragraph, all or nothing

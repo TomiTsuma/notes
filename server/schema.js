@@ -138,7 +138,35 @@ function initWritingSchema(db) {
     meta_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  -- Figures, diagrams, tables the section should contain: planned by Claude or the researcher, marked made by the researcher.
+  CREATE TABLE IF NOT EXISTS writing_figures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id INTEGER NOT NULL,
+    section_id INTEGER NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'figure' CHECK (kind IN ('figure','diagram','table','chart','equation','other')),
+    title TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',      -- what it must show, how to build it, which data
+    status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned','made'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_wf_section ON writing_figures (section_id, position);
   `);
+
+  // Additive migrations: databases created by the first planner version already have these tables. The API and MCP
+  // containers can start at the same moment, so a "duplicate column" error just means the other one got there first.
+  const addColumn = (table, column, ddl) => {
+    if (db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) return;
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+    } catch (err) {
+      if (!/duplicate column name/i.test(String(err.message))) throw err;
+    }
+  };
+  addColumn('writing_sections', 'plan', "TEXT NOT NULL DEFAULT ''");   // multi-line outline of what to write (Claude plans, the researcher edits)
+  addColumn('writing_sections', 'draft', "TEXT NOT NULL DEFAULT ''");  // the researcher's own prose; only the browser writes it
+  addColumn('writing_docs', 'template_ref', "TEXT NOT NULL DEFAULT ''"); // id of the Word template used for .docx export
+  addColumn('writing_templates', 'file', 'BLOB');                       // the imported .docx/.dotx itself
+  addColumn('writing_templates', 'styles_json', "TEXT NOT NULL DEFAULT '{}'"); // which of its paragraph styles to use for title, body, abstract...
 }
 
 /**
