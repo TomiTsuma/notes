@@ -382,6 +382,13 @@ export default function Screening({ review, onChanged }: Props) {
                   {sel.pdfFileId && files.find((f) => f.id === sel.pdfFileId)
                     ? <a href={files.find((f) => f.id === sel.pdfFileId)?.serverStored ? `/api/files/${sel.pdfFileId}/content` : files.find((f) => f.id === sel.pdfFileId)?.dataUrl} target="_blank" rel="noopener noreferrer">Open PDF: {files.find((f) => f.id === sel.pdfFileId)?.name}</a>
                     : <span className="cl-faint" style={{ fontSize: 12 }}>No PDF linked</span>}
+                  {sel.fulltext && sel.fulltext.route !== 'linked-pdf' && (
+                    <span style={{ fontSize: 12 }}>
+                      Retrieval: {sel.fulltext.status.replace(/_/g, ' ')}{sel.fulltext.license ? ` · ${sel.fulltext.license}` : ''}{' '}
+                      {sel.fulltext.fileId && <a href={`/api/files/${sel.fulltext.fileId}/content`} target="_blank" rel="noopener noreferrer">Open retrieved PDF</a>}
+                      {!sel.fulltext.fileId && /^https?:/.test(sel.fulltext.sourceUrl) && <a href={sel.fulltext.sourceUrl} target="_blank" rel="noopener noreferrer">Source</a>}
+                    </span>
+                  )}
                   <select aria-label="Link a PDF from your library" value={sel.pdfFileId ?? ''} onChange={(e) => void linkPdf(e.target.value || null)} style={{ maxWidth: 240 }}>
                     <option value="">{sel.pdfFileId ? 'Unlink PDF' : 'Link a PDF from your library…'}</option>
                     {files.filter((f) => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name)).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}

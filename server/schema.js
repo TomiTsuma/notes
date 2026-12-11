@@ -366,6 +366,38 @@ function initScreeningSchema(db) {
     PRIMARY KEY (review_id, a, b)
   );
 
+  -- Full-text stage (screening/fulltext/). Extracted text lives here so the standby's database replica has it.
+  CREATE TABLE IF NOT EXISTS review_fulltext (
+    record_id INTEGER PRIMARY KEY,
+    review_id INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('retrieved','oa_not_found','paywalled','ill_requested','author_requested','unavailable')),
+    route TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    license TEXT NOT NULL DEFAULT '',
+    oa_status TEXT NOT NULL DEFAULT '',
+    file_id TEXT,
+    content_json TEXT,
+    chars INTEGER NOT NULL DEFAULT 0,
+    pages INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT 'system',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_ft_review ON review_fulltext (review_id, status);
+
+  -- Claude's full-text decisions, apart from its title/abstract ones and from the researcher's ft_decision.
+  CREATE TABLE IF NOT EXISTS review_ft_suggestions (
+    record_id INTEGER PRIMARY KEY,
+    review_id INTEGER NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('keep','drop','maybe')),
+    reason TEXT NOT NULL DEFAULT '',
+    criteria_json TEXT NOT NULL DEFAULT '[]',
+    rationale TEXT NOT NULL DEFAULT '',
+    confidence REAL,
+    criteria_version INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE TABLE IF NOT EXISTS review_dup_dismissed (
     review_id INTEGER NOT NULL,
     a INTEGER NOT NULL,

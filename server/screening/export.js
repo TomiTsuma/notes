@@ -5,7 +5,7 @@
  * Paging is by record id (keyset), not offset: while someone is screening, records move between views, and an offset
  * would then skip or repeat rows.
  */
-export const EXPORT_FIELDS = ['id', 'doi', 'title', 'year', 'venue', 'source', 'pmid', 'url', 'authors', 'abstract', 'tags', 'researcher_decision', 'researcher_reason', 'claude_decision', 'claude_reason'];
+export const EXPORT_FIELDS = ['id', 'doi', 'title', 'year', 'venue', 'source', 'pmid', 'url', 'authors', 'abstract', 'tags', 'researcher_decision', 'researcher_reason', 'claude_decision', 'claude_reason', 'fulltext_status', 'claude_fulltext_decision'];
 const DEFAULT_FIELDS = ['id', 'doi', 'title', 'year'];
 const DISAGREEMENT_FIELDS = ['researcher_decision', 'claude_decision', 'claude_reason'];
 const MAX_ROWS = 500;
@@ -26,6 +26,17 @@ export function createExport({ db, listRecords, ServiceError }) {
     return new Map(rows.filter((r) => /^\d+$/.test(r.pmid)).map((r) => [r.id, r.pmid]));
   }
 
+  /** record id -> {status, decision} for the full-text columns. */
+  function fulltextOf(ids) {
+    const rows = db
+      .prepare(
+        `SELECT j.value AS id, f.status, d.decision FROM json_each(?) j
+         LEFT JOIN review_fulltext f ON f.record_id = j.value LEFT JOIN review_ft_suggestions d ON d.record_id = j.value`
+      )
+      .all(JSON.stringify(ids));
+    return new Map(rows.map((r) => [r.id, r]));
+  }
+
   const tsvValue = (field, r, ctx) => ({
     id: r.id,
     doi: r.doi,
@@ -42,6 +53,8 @@ export function createExport({ db, listRecords, ServiceError }) {
     researcher_reason: r.decisionReason,
     claude_decision: r.suggestion?.decision,
     claude_reason: r.suggestion?.reason,
+    fulltext_status: ctx.fulltext.get(r.id)?.status,
+    claude_fulltext_decision: ctx.fulltext.get(r.id)?.decision,
   })[field];
 
   const risEntry = (r) => [
@@ -71,7 +84,7 @@ export function createExport({ db, listRecords, ServiceError }) {
     const size = Math.min(Math.max(parseInt(limit, 10) || MAX_ROWS, 1), MAX_ROWS);
     const total = listRecords(reviewId, { ...filter, limit: 1 }).total;
     const page = listRecords(reviewId, { ...filter, afterId: cursor, limit: size });
-    const ctx = { claude: list === 'ai', pmid: columns.includes('pmid') ? pmids(page.records.map((r) => r.id)) : new Map() };
+    const ctx = { claude: list === 'ai', pmid: columns.includes('pmid') ? pmids(page.records.map((r) => r.id)) : new Map(), fulltext: fulltextOf(page.records.map((r) => r.id)) };
     const render = format === 'ris' ? risEntry : (r) => columns.map((f) => clean(tsvValue(f, r, ctx))).join('\t');
 
     const out = [];

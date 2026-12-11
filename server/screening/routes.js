@@ -80,6 +80,19 @@ export function createScreeningRouter(svc) {
   router.put('/records/:rid/fulltext', wrap((req) => svc.setFulltextDecision(req.params.rid, { decision: req.body?.decision ?? null, reason: req.body?.reason })));
   router.put('/records/:rid/pdf', wrap((req) => svc.setPdf(req.params.rid, req.body?.fileId ?? null)));
 
+  // retrieval log: counts per review, and a status the researcher records by hand (e.g. interlibrary loan requested)
+  router.get('/reviews/:id/fulltext', wrap((req) => svc.fulltextStats(req.params.id)));
+  router.put('/records/:rid/retrieval', async (req, res) => {
+    try {
+      const { reviewId } = svc.getRecord(req.params.rid);
+      res.json(await svc.attach(reviewId, req.params.rid, { status: req.body?.status, note: req.body?.note, by: 'researcher' }));
+    } catch (e) {
+      if (e instanceof ServiceError) return res.status(e.status).json({ error: e.message });
+      console.error('[screening retrieval]', e);
+      res.status(500).json({ error: 'Internal error' });
+    }
+  });
+
   // priority ranking and duplicate review
   router.post('/reviews/:id/rank', wrap((req) => svc.computeRanking(req.params.id)));
   router.get('/reviews/:id/duplicate-candidates', wrap((req) => svc.findDuplicateCandidates(req.params.id, { threshold: req.query.threshold ? Number(req.query.threshold) : undefined, limit: req.query.limit ? Number(req.query.limit) : undefined })));

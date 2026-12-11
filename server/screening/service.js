@@ -10,6 +10,7 @@
  *  - Duplicates are linked (`dup_of`), never deleted, so "records identified" and "duplicates removed" stay countable.
  */
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { normTitle, parseRecords, recordFromFields } from './parse.js';
 import { stars } from './ranker.js';
 import { createRanking } from './rankingService.js';
@@ -19,6 +20,7 @@ import { createReport } from './report.js';
 import { createReadingSync } from './readingSync.js';
 import { createAiList } from './aiList.js';
 import { createExport } from './export.js';
+import { createFullText } from './fulltext/service.js';
 
 export class ServiceError extends Error {
   constructor(message, status = 400) {
@@ -43,7 +45,11 @@ const asArray = (json) => {
 };
 const likeEscape = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-export function createScreeningService(db) {
+/**
+ * @param {object} db
+ * @param {object} [options] uploadsDir for retrieved PDFs; get / resolve replace the network in tests
+ */
+export function createScreeningService(db, { uploadsDir = process.env.CLIO_DATA_DIR ? path.join(process.env.CLIO_DATA_DIR, 'uploads') : null, get, resolve } = {}) {
   const tx = (fn) => db.transaction(fn);
 
   // ------------------------------------------------------------------------------------------ reviews
@@ -104,7 +110,7 @@ export function createScreeningService(db) {
       db.prepare('DELETE FROM decision_log WHERE record_id IN (SELECT id FROM review_records WHERE review_id = ?)').run(r.id);
       db.prepare('DELETE FROM review_record_tags WHERE record_id IN (SELECT id FROM review_records WHERE review_id = ?)').run(r.id);
       db.prepare('DELETE FROM review_ai_record_tags WHERE record_id IN (SELECT id FROM review_records WHERE review_id = ?)').run(r.id);
-      for (const t of ['review_ai_notes', 'review_reading_links', 'review_suggestions', 'review_records', 'review_searches', 'review_tags', 'review_criteria', 'review_criteria_log', 'review_dup_proposals']) {
+      for (const t of ['review_ai_notes', 'review_reading_links', 'review_suggestions', 'review_records', 'review_searches', 'review_tags', 'review_criteria', 'review_criteria_log', 'review_dup_proposals', 'review_fulltext', 'review_ft_suggestions']) {
         db.prepare(`DELETE FROM ${t} WHERE review_id = ?`).run(r.id);
       }
       db.prepare('DELETE FROM reviews WHERE id = ?').run(r.id);
@@ -759,6 +765,8 @@ export function createScreeningService(db) {
       rank: rankFor([rec.id]).get(rec.id) ?? null,
     });
     out.log = db.prepare('SELECT decision, reason, created_at AS at FROM decision_log WHERE record_id = ? ORDER BY id DESC LIMIT 20').all(rec.id);
+    out.fulltext = fulltext.retrievalSummary(rec.id);
+    out.claudeFulltext = fulltext.claudeDecision(rec.id);
     out.mergedDuplicates = db
       .prepare('SELECT id, source, source_id AS sourceId, doi, dup_reason AS reason FROM review_records WHERE dup_of = ?')
       .all(rec.id);
@@ -806,7 +814,17 @@ export function createScreeningService(db) {
   function setPdf(recordId, fileId) {
     const rec = requireRecord(recordId);
     const id = fileId === null || fileId === '' ? null : String(fileId).slice(0, 200);
-    db.prepare('UPDATE review_records SET pdf_file_id = ? WHERE id = ?').run(id, rec.id);
+    tx(() => {
+      db.prepare('UPDATE review_records SET pdf_file_id = ? WHERE id = ?').run(id, rec.id);
+      // having the PDF means it was retrieved; its text is extracted when first read
+      if (id) {
+        db.prepare(
+          `INSERT INTO review_fulltext (record_id, review_id, status, route, file_id, updated_by) VALUES (?, ?, 'retrieved', 'linked-pdf', ?, 'researcher')
+           ON CONFLICT (record_id) DO UPDATE SET status = 'retrieved', route = 'linked-pdf', file_id = excluded.file_id, content_json = NULL,
+             chars = 0, pages = 0, note = '', updated_by = 'researcher', updated_at = datetime('now')`
+        ).run(rec.id, rec.review_id, id);
+      } else db.prepare("DELETE FROM review_fulltext WHERE record_id = ? AND route = 'linked-pdf'").run(rec.id);
+    })();
     return { id: rec.id, pdfFileId: id };
   }
 
@@ -954,6 +972,13 @@ export function createScreeningService(db) {
           keep: c.ftKeep,
           maybe: c.ftMaybe,
           drop: c.ftDrop,
+          // the researcher's keeps that were looked for and could not be had, and are not already decided
+          notRetrieved: db
+            .prepare(
+              `SELECT COUNT(*) AS n FROM review_records r JOIN review_fulltext f ON f.record_id = r.id
+               WHERE r.review_id = ? AND r.dup_of IS NULL AND r.decision = 'keep' AND r.ft_decision IS NULL AND f.status <> 'retrieved'`
+            )
+            .get(review.id).n,
           dropReasons: db
             .prepare(
               `SELECT ft_reason AS reason, COUNT(*) AS n FROM review_records
@@ -1011,5 +1036,7 @@ export function createScreeningService(db) {
 
   const ctx = { writableByAi: ai.writable, db, tx, requireReview, requireRecord, getReview, getRecord, listRecords, listCriteria, listSearches, stats, counts, ServiceError, DECISIONS };
   Object.assign(api, createRanking(ctx), createCharting(ctx), createDedupe(ctx), createExport(ctx), createReport({ ...ctx, api }));
+  const fulltext = createFullText({ ...ctx, uploadsDir, ...(get ? { get } : {}), ...(resolve ? { resolve } : {}) });
+  Object.assign(api, fulltext);
   return api;
 }

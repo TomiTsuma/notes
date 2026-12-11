@@ -117,6 +117,8 @@ export function createDedupe({ db, tx, requireReview, requireRecord, getRecord, 
       db.prepare('DELETE FROM review_ai_record_tags WHERE record_id = ?').run(dup.id);
       db.prepare('UPDATE OR IGNORE review_suggestions SET record_id = ? WHERE record_id = ?').run(into.id, dup.id);
       db.prepare('UPDATE OR IGNORE review_ai_notes SET record_id = ? WHERE record_id = ?').run(into.id, dup.id);
+      db.prepare('UPDATE OR IGNORE review_fulltext SET record_id = ? WHERE record_id = ?').run(into.id, dup.id);
+      db.prepare('UPDATE OR IGNORE review_ft_suggestions SET record_id = ? WHERE record_id = ?').run(into.id, dup.id);
       db.prepare('UPDATE review_records SET dup_of = ? WHERE dup_of = ?').run(into.id, dup.id); // earlier merges follow
       db.prepare("UPDATE review_records SET dup_of = ?, dup_reason = 'manual', decision = NULL, decision_reason = '', decision_at = NULL WHERE id = ?").run(into.id, dup.id);
       db.prepare('DELETE FROM review_rank WHERE record_id = ?').run(dup.id);

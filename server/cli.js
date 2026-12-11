@@ -12,6 +12,8 @@
  *   node server/cli.js review create "BiB scoping review"
  *   node server/cli.js review list
  *   node server/cli.js review import <review_id> <file.csv|.ris|.bib> --database Scopus  *        [--meta search_metadata.json] [--query-file search_query.txt] [--query-confirmed] [--reported N] [--run-at ISO]
+ *   node server/cli.js fulltext retrieve <review_id> [--limit N] [--retry-failed]   Claude's keep + maybe list
+ *   node server/cli.js fulltext status <review_id>
  *
  * This is also the break-glass path: whoever can `docker exec` on the host can always mint a token,
  * even if Google sign-in is misconfigured. The token is printed once and only its hash is stored.
@@ -30,7 +32,7 @@ function flag(name, fallback) {
 }
 
 function usage() {
-  console.error('usage: cli.js review create <title> | review list | review import <review_id> <file> --database <name> [--meta f.json] [--query-file f] [--query-confirmed]\n       cli.js token create <name> [--scope read|write] [--days N]\n       cli.js token list\n       cli.js token revoke <id>\n       cli.js sessions revoke-all');
+  console.error('usage: cli.js review create <title> | review list | review import <review_id> <file> --database <name> [--meta f.json] [--query-file f] [--query-confirmed]\n       cli.js token create <name> [--scope read|write] [--days N]\n       cli.js token list\n       cli.js token revoke <id>\n       cli.js sessions revoke-all\n       cli.js fulltext retrieve|status <review_id> [--limit N] [--retry-failed]');
   process.exit(2);
 }
 
@@ -82,6 +84,20 @@ if (group === 'token' && action === 'create') {
     }
     throw e;
   }
+} else if (group === 'fulltext' && (action === 'retrieve' || action === 'status') && rest[0]) {
+  const svc = createScreeningService(db);
+  const reviewId = Number(rest[0]);
+  if (action === 'retrieve') {
+    let ids = svc.pendingRetrieval(reviewId, { includeFailed: rest.includes('--retry-failed') });
+    if (flag('limit')) ids = ids.slice(0, Number(flag('limit')));
+    console.log(`${ids.length} record(s) to retrieve`);
+    let done = 0;
+    await svc.retrieve(reviewId, ids, {
+      force: rest.includes('--retry-failed'),
+      onResult: (r) => console.log(`${++done}/${ids.length} [${r.recordId}] ${r.status ?? 'not recorded'}${r.route ? ` via ${r.route}` : ''}${r.note ? ` (${r.note})` : ''}`),
+    });
+  }
+  console.log(JSON.stringify(svc.fulltextStats(reviewId)));
 } else if (group === 'sessions' && action === 'revoke-all') {
   console.log(`Signed out ${db.prepare('DELETE FROM auth_sessions').run().changes} session(s).`);
 } else {

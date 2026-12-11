@@ -67,6 +67,7 @@ export interface ReviewRecord {
   ftReason?: string;
   ftAt?: string | null;
   pdfFileId?: string | null;
+  fulltext?: { status: string; route: string; license: string; sourceUrl: string; fileId: string | null } | null;
   rank?: number | null;
   stars?: number | null;
   alsoIn: string[];

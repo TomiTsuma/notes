@@ -49,6 +49,7 @@ export function createReport({ db, requireReview, stats, listSearches, listCrite
       screening: { screened: f.screened, excluded: f.drop, excludedReasons: f.dropReasons, pending: f.undecided + f.maybe, maybe: f.maybe, undecided: f.undecided },
       eligibility: {
         sought: ft.toAssess,
+        notRetrieved: ft.notRetrieved,
         assessed: ft.keep + ft.maybe + ft.drop,
         excluded: ft.drop,
         excludedReasons: ft.dropReasons,
@@ -267,11 +268,19 @@ export function createReport({ db, requireReview, stats, listSearches, listCrite
     // Eligibility
     const elStart = y;
     const e = p.eligibility;
+    if (e.notRetrieved) {
+      const hs = box(MAIN, y, [`Reports sought for retrieval (n = ${e.sought})`], { bold: true });
+      box(SIDE, y, [`Reports not retrieved (n = ${e.notRetrieved})`], { h: hs });
+      arrow(MAIN.x + MAIN.w, y + hs / 2, SIDE.x, y + hs / 2);
+      y += hs + 28;
+      arrow(MAIN.x + MAIN.w / 2, y - 28, MAIN.x + MAIN.w / 2, y);
+    }
+    const assessedAt = y;
     const h3 = box(MAIN, y, [`Full-text sources assessed for eligibility`, `(n = ${e.assessed} of ${e.sought} sought)`, ...(e.pending ? [`${e.pending} still awaiting a full-text decision`] : [])], { bold: true });
     const h3b = box(SIDE, y, [`Full-text sources excluded (n = ${e.excluded})`, ...reasons(e.excludedReasons)], { bold: true });
     arrow(MAIN.x + MAIN.w, y + h3 / 2, SIDE.x, y + h3 / 2);
     band(scStart, rowH, 'Screening');
-    band(elStart, Math.max(h3, h3b), 'Eligibility');
+    band(elStart, assessedAt - elStart + Math.max(h3, h3b), 'Eligibility');
     y += Math.max(h3, h3b) + 28;
     arrow(MAIN.x + MAIN.w / 2, y - 28, MAIN.x + MAIN.w / 2, y);
     // Included
