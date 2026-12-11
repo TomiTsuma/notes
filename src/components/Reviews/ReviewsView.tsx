@@ -288,6 +288,7 @@ function Duplicates({ review, onChanged }: { review: Review; onChanged: () => vo
           </div>
           <div className="cl-row" style={{ gap: 8, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <Tag outline>{Math.round(p.similarity * 100)}% similar</Tag>
+            {p.proposedBy && <span style={{ fontSize: 12 }}>Proposed by Claude{p.reason ? `: ${p.reason}` : ''}</span>}
             <Button size="sm" variant="primary" onClick={() => act(() => reviewsApi.merge(review.id, p.a.id, p.b.id))}>Merge into left</Button>
             <Button size="sm" onClick={() => act(() => reviewsApi.merge(review.id, p.b.id, p.a.id))}>Merge into right</Button>
             <Button size="sm" variant="ghost" onClick={() => act(() => reviewsApi.dismissDuplicate(review.id, p.a.id, p.b.id))}>Not a duplicate</Button>

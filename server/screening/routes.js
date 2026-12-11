@@ -37,6 +37,8 @@ export function createScreeningRouter(svc) {
   router.patch('/reviews/:id/criteria/:code', wrap((req) => svc.updateCriterion(req.params.id, req.params.code, req.body || {})));
   router.delete('/reviews/:id/criteria/:code', wrap((req) => svc.removeCriterion(req.params.id, req.params.code)));
 
+  router.get('/reviews/:id/criteria-history', wrap((req) => svc.criteriaHistory(req.params.id, { from: req.query.from, to: req.query.to })));
+
   // tags
   router.get('/reviews/:id/tags', wrap((req) => svc.listTags(req.params.id)));
   router.post('/reviews/:id/tags', wrap((req, res) => res.status(201).json(svc.createTag(req.params.id, req.body || {}))));

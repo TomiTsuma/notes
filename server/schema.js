@@ -343,6 +343,29 @@ function initScreeningSchema(db) {
   );
 
   -- Pairs the researcher has said are NOT duplicates, so they are not proposed again.
+  -- Criteria edits overwrite the text, so the history is kept here (from 11 Dec 2026 on).
+  CREATE TABLE IF NOT EXISTS review_criteria_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    code TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    op TEXT NOT NULL CHECK (op IN ('add','update','remove')),
+    old_text TEXT NOT NULL DEFAULT '',
+    new_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- Pairs Claude thinks are the same work. Only the researcher merges (screening/dedupe.js).
+  CREATE TABLE IF NOT EXISTS review_dup_proposals (
+    review_id INTEGER NOT NULL,
+    a INTEGER NOT NULL,
+    b INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (review_id, a, b)
+  );
+
   CREATE TABLE IF NOT EXISTS review_dup_dismissed (
     review_id INTEGER NOT NULL,
     a INTEGER NOT NULL,

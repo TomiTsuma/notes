@@ -370,14 +370,14 @@ test('MCP: screening is opt-in; read-only tokens only see read tools; schema sta
   const all = await connect(rw(), '?groups=screening');
   const tools = (await all.listTools()).tools;
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'screening_add_records', 'screening_clear', 'screening_create_review', 'screening_create_tags', 'screening_criteria', 'screening_get_record', 'screening_get_review', 'screening_import_file', 'screening_link_project', 'screening_next', 'screening_note',
-    'screening_prisma_diagram', 'screening_reviews', 'screening_search', 'screening_stats', 'screening_suggest', 'screening_tag',
+    'screening_add_records', 'screening_clear', 'screening_create_review', 'screening_create_tags', 'screening_criteria', 'screening_criteria_history', 'screening_duplicates', 'screening_export', 'screening_get_record', 'screening_get_review', 'screening_import_file', 'screening_link_project', 'screening_next', 'screening_note',
+    'screening_prisma_diagram', 'screening_propose_duplicates', 'screening_reviews', 'screening_search', 'screening_stats', 'screening_suggest', 'screening_tag',
   ]);
   // rough token budget for the schemas (4 chars per token)
-  assert.ok(JSON.stringify(tools).length / 4 < 4500, `schema is ~${Math.round(JSON.stringify(tools).length / 4)} tokens`);
+  assert.ok(JSON.stringify(tools).length / 4 < 5500, `schema is ~${Math.round(JSON.stringify(tools).length / 4)} tokens`);
 
   const readOnly = (await (await connect(ro(), '?groups=screening')).listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(readOnly, ['screening_get_record', 'screening_get_review', 'screening_next', 'screening_prisma_diagram', 'screening_reviews', 'screening_search', 'screening_stats']);
+  assert.deepEqual(readOnly, ['screening_criteria_history', 'screening_duplicates', 'screening_export', 'screening_get_record', 'screening_get_review', 'screening_next', 'screening_prisma_diagram', 'screening_reviews', 'screening_search', 'screening_stats']);
   // and Claude has NO tool that sets a decision
   assert.ok(!tools.some((t) => /decision|decide|accept/.test(t.name)));
 });

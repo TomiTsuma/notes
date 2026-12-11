@@ -18,6 +18,7 @@ import { createDedupe } from './dedupe.js';
 import { createReport } from './report.js';
 import { createReadingSync } from './readingSync.js';
 import { createAiList } from './aiList.js';
+import { createExport } from './export.js';
 
 export class ServiceError extends Error {
   constructor(message, status = 400) {
@@ -27,7 +28,7 @@ export class ServiceError extends Error {
 }
 
 export const DECISIONS = ['keep', 'drop', 'maybe'];
-const VIEWS = ['all', 'undecided', 'keep', 'drop', 'maybe', 'duplicates', 'ft-todo', 'ft-keep', 'ft-maybe', 'ft-drop'];
+const VIEWS = ['all', 'undecided', 'keep', 'drop', 'maybe', 'keep_or_maybe', 'duplicates', 'ft-todo', 'ft-keep', 'ft-maybe', 'ft-drop'];
 const MAX_PAGE = 200;
 const TAG_COLORS = ['rose', 'sky', 'sage', 'amber', 'lilac', 'stone'];
 
@@ -103,7 +104,7 @@ export function createScreeningService(db) {
       db.prepare('DELETE FROM decision_log WHERE record_id IN (SELECT id FROM review_records WHERE review_id = ?)').run(r.id);
       db.prepare('DELETE FROM review_record_tags WHERE record_id IN (SELECT id FROM review_records WHERE review_id = ?)').run(r.id);
       db.prepare('DELETE FROM review_ai_record_tags WHERE record_id IN (SELECT id FROM review_records WHERE review_id = ?)').run(r.id);
-      for (const t of ['review_ai_notes', 'review_reading_links', 'review_suggestions', 'review_records', 'review_searches', 'review_tags', 'review_criteria']) {
+      for (const t of ['review_ai_notes', 'review_reading_links', 'review_suggestions', 'review_records', 'review_searches', 'review_tags', 'review_criteria', 'review_criteria_log', 'review_dup_proposals']) {
         db.prepare(`DELETE FROM ${t} WHERE review_id = ?`).run(r.id);
       }
       db.prepare('DELETE FROM reviews WHERE id = ?').run(r.id);
@@ -183,26 +184,61 @@ export function createScreeningService(db) {
       const position = db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM review_criteria WHERE review_id = ?').get(r.id).p;
       db.prepare('INSERT INTO review_criteria (review_id, kind, code, text, position) VALUES (?, ?, ?, ?, ?)').run(r.id, kind, `${prefix}${n}`, body, position);
       bumpCriteria(r.id);
+      logCriterion(r.id, 'add', { code: `${prefix}${n}`, kind }, '', body);
       return getReview(r.id);
     })();
   }
+
+  /** Kept so "what changed between version 24 and 25" has an answer. Call after bumpCriteria. */
+  function logCriterion(reviewId, op, { code, kind }, oldText, newText) {
+    db.prepare(
+      `INSERT INTO review_criteria_log (review_id, version, code, kind, op, old_text, new_text)
+       VALUES (?, (SELECT criteria_version FROM reviews WHERE id = ?), ?, ?, ?, ?, ?)`
+    ).run(reviewId, reviewId, code, kind, op, oldText, newText);
+  }
+
+  const liveCriterion = (reviewId, code) => {
+    const c = db.prepare('SELECT id, code, kind, text FROM review_criteria WHERE review_id = ? AND code = ? AND retired = 0').get(reviewId, String(code).toUpperCase());
+    if (!c) throw new ServiceError(`No criterion ${code} in review ${reviewId}.`, 404);
+    return c;
+  };
 
   function updateCriterion(reviewId, code, { text }) {
     const r = requireReview(reviewId);
     const body = String(text || '').trim();
     if (!body) throw new ServiceError('A criterion needs text.');
-    const res = db.prepare('UPDATE review_criteria SET text = ? WHERE review_id = ? AND code = ? AND retired = 0').run(body, r.id, String(code).toUpperCase());
-    if (!res.changes) throw new ServiceError(`No criterion ${code} in review ${r.id}.`, 404);
-    bumpCriteria(r.id);
-    return getReview(r.id);
+    return tx(() => {
+      const c = liveCriterion(r.id, code);
+      db.prepare('UPDATE review_criteria SET text = ? WHERE id = ?').run(body, c.id);
+      bumpCriteria(r.id);
+      logCriterion(r.id, 'update', c, c.text, body);
+      return getReview(r.id);
+    })();
   }
 
   function removeCriterion(reviewId, code) {
     const r = requireReview(reviewId);
-    const res = db.prepare('UPDATE review_criteria SET retired = 1 WHERE review_id = ? AND code = ? AND retired = 0').run(r.id, String(code).toUpperCase());
-    if (!res.changes) throw new ServiceError(`No criterion ${code} in review ${r.id}.`, 404);
-    bumpCriteria(r.id);
-    return getReview(r.id);
+    return tx(() => {
+      const c = liveCriterion(r.id, code);
+      db.prepare('UPDATE review_criteria SET retired = 1 WHERE id = ?').run(c.id);
+      bumpCriteria(r.id);
+      logCriterion(r.id, 'remove', c, c.text, '');
+      return getReview(r.id);
+    })();
+  }
+
+  /** Changes made after version `from`, up to version `to` (default: now). Versions before the log existed are not in it. */
+  function criteriaHistory(reviewId, { from = 0, to } = {}) {
+    const r = requireReview(reviewId);
+    const upTo = to ?? r.criteria_version;
+    const changes = db
+      .prepare(
+        `SELECT version, code, kind, op, old_text AS oldText, new_text AS newText, created_at AS at
+         FROM review_criteria_log WHERE review_id = ? AND version > ? AND version <= ? ORDER BY id`
+      )
+      .all(r.id, Number(from), Number(upTo));
+    const loggedSince = db.prepare('SELECT MIN(version) AS v FROM review_criteria_log WHERE review_id = ?').get(r.id).v;
+    return { currentVersion: r.criteria_version, from: Number(from), to: Number(upTo), loggedSince, changes };
   }
 
   // ------------------------------------------------------------------------------------------ tags
@@ -558,22 +594,24 @@ export function createScreeningService(db) {
   const LATEST = '(SELECT decision FROM review_suggestions s WHERE s.record_id = rr.id ORDER BY s.id DESC LIMIT 1)';
 
   /**
-   * @param {object} q list ('mine'|'ai': whose decisions and tags `view` and `tag` refer to), view, tag, q, searchId,
-   *   source, ai ('none'|'any'|decision), order, limit, offset, abstractChars
+   * @param {object} q list ('mine'|'ai': whose decisions and tags `view`, `tag` and `missingTag` refer to), view, tag,
+   *   missingTag, q, searchId, source, ai ('none'|'any'|decision), aiDisagrees, afterId (keyset paging), order, limit,
+   *   offset, abstractChars
    */
   function listRecords(reviewId, q = {}) {
     const review = requireReview(reviewId);
     const view = VIEWS.includes(q.view) ? q.view : 'all';
     const claude = q.list === 'ai';
     const tagTable = claude ? 'review_ai_record_tags' : 'review_record_tags';
-    if (claude && !['all', 'undecided', ...DECISIONS].includes(view)) throw new ServiceError("Claude's list has the views undecided, keep, drop, maybe and all.");
+    if (claude && !['all', 'undecided', 'keep_or_maybe', ...DECISIONS].includes(view)) throw new ServiceError("Claude's list has the views undecided, keep, drop, maybe, keep_or_maybe and all.");
     const where = ['rr.review_id = @rid'];
     const p = { rid: review.id };
 
     if (view === 'duplicates') where.push('rr.dup_of IS NOT NULL');
     else {
       where.push('rr.dup_of IS NULL');
-      if (claude && view === 'undecided') where.push(`${LATEST} IS NULL`);
+      if (view === 'keep_or_maybe') where.push(`${claude ? LATEST : 'rr.decision'} IN ('keep', 'maybe')`);
+      else if (claude && view === 'undecided') where.push(`${LATEST} IS NULL`);
       else if (claude && DECISIONS.includes(view)) {
         where.push(`${LATEST} = @view`);
         p.view = view;
@@ -598,6 +636,14 @@ export function createScreeningService(db) {
         where.push(`EXISTS (SELECT 1 FROM ${tagTable} x WHERE x.record_id = rr.id AND x.tag_id = @tag)`);
         p.tag = resolveTag(review.id, q.tag, false);
       }
+    }
+    if (q.missingTag) {
+      where.push(`NOT EXISTS (SELECT 1 FROM ${tagTable} x WHERE x.record_id = rr.id AND x.tag_id = @missing)`);
+      p.missing = resolveTag(review.id, q.missingTag, false);
+    }
+    if (q.afterId) {
+      where.push('rr.id > @after');
+      p.after = Number(q.afterId);
     }
     if (q.q && String(q.q).trim()) {
       const notes = claude
@@ -637,7 +683,7 @@ export function createScreeningService(db) {
       : q.order === 'title' ? 'rr.norm_title, rr.id'
       : q.order === 'rank' ? 'COALESCE((SELECT score FROM review_rank rk WHERE rk.record_id = rr.id), -1) DESC, rr.id'
       : 'rr.id';
-    const limit = Math.min(Math.max(parseInt(q.limit, 10) || 50, 1), MAX_PAGE);
+    const limit = Math.min(Math.max(parseInt(q.limit, 10) || 50, 1), q.maxPage || MAX_PAGE); // maxPage: export only
     const offset = Math.max(parseInt(q.offset, 10) || 0, 0);
     const base = `FROM review_records rr WHERE ${where.join(' AND ')}`;
     const total = db.prepare(`SELECT COUNT(*) AS n ${base}`).get(p).n;
@@ -777,7 +823,7 @@ export function createScreeningService(db) {
    * Stores decisions in Claude's list (shown to the researcher as suggestions). It cannot alter a human
    * decision. `criteriaVersion`, when given, must be current so suggestions made against old criteria are refused.
    */
-  function suggest(reviewId, items, { source = 'claude-desktop', criteriaVersion } = {}) {
+  function suggest(reviewId, items, { source = 'claude-desktop', criteriaVersion, createMissingTags = false } = {}) {
     const review = requireReview(reviewId);
     if (!review.allow_ai) throw new ServiceError('AI suggestions are switched off for this review.', 403);
     if (criteriaVersion !== undefined && Number(criteriaVersion) !== review.criteria_version) {
@@ -794,7 +840,9 @@ export function createScreeningService(db) {
     );
     const saved = [];
     const rejected = [];
+    const createdTags = [];
     tx(() => {
+      const known = new Set(listTags(review.id).map((t) => t.name.toLowerCase()));
       for (const it of items) {
         const rec = db.prepare('SELECT id, review_id, dup_of FROM review_records WHERE id = ?').get(Number(it.recordId));
         if (!rec || rec.review_id !== review.id) {
@@ -817,6 +865,13 @@ export function createScreeningService(db) {
           rejected.push({ recordId: rec.id, error: `reason must be one criterion code of this review, not "${it.reason}"` });
           continue;
         }
+        // checked before anything is written, so a mistyped tag does not leave a half-recorded record
+        const tags = (Array.isArray(it.tags) ? it.tags : []).map((t) => String(t).trim()).filter(Boolean);
+        const unknown = createMissingTags ? undefined : tags.find((t) => !known.has(t.toLowerCase()));
+        if (unknown) {
+          rejected.push({ recordId: rec.id, error: `unknown tag "${unknown}": use an existing tag or set create_missing_tags` });
+          continue;
+        }
         upsert.run({
           reason,
           review_id: review.id,
@@ -828,10 +883,11 @@ export function createScreeningService(db) {
           confidence: Number.isFinite(it.confidence) ? Math.min(1, Math.max(0, it.confidence)) : null,
           criteria_version: review.criteria_version,
         });
+        if (tags.length) createdTags.push(...assignTags(review.id, [{ recordIds: [rec.id], add: tags }], { list: 'ai' }).created);
         saved.push(rec.id);
       }
     })();
-    return { saved: saved.length, savedIds: saved, rejected };
+    return { saved: saved.length, savedIds: saved, rejected, createdTags };
   }
 
   /** One record of Claude's list, changed in one transaction (used by the REST API). */
@@ -940,7 +996,7 @@ export function createScreeningService(db) {
 
   const api = {
     createReview, updateReview, deleteReview, listReviews, getReview,
-    addCriterion, updateCriterion, removeCriterion,
+    addCriterion, updateCriterion, removeCriterion, criteriaHistory,
     listTags, createTag, createTags, updateTag, deleteTag, setRecordTags, assignTags,
     importRecords, importFile, addRecords, listSearches, updateSearch, unmerge,
     listRecords, getRecord, setDecision, setNotes, acceptSuggestion,
@@ -953,7 +1009,7 @@ export function createScreeningService(db) {
   const reading = createReadingSync({ db, requireReview, importRecords, ServiceError });
   Object.assign(api, { linkProject: reading.linkProject, syncReadingLists: reading.syncReadingLists });
 
-  const ctx = { db, tx, requireReview, requireRecord, getReview, getRecord, listRecords, listCriteria, listSearches, stats, counts, ServiceError, DECISIONS };
-  Object.assign(api, createRanking(ctx), createCharting(ctx), createDedupe(ctx), createReport({ ...ctx, api }));
+  const ctx = { writableByAi: ai.writable, db, tx, requireReview, requireRecord, getReview, getRecord, listRecords, listCriteria, listSearches, stats, counts, ServiceError, DECISIONS };
+  Object.assign(api, createRanking(ctx), createCharting(ctx), createDedupe(ctx), createExport(ctx), createReport({ ...ctx, api }));
   return api;
 }

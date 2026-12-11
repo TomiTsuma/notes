@@ -97,7 +97,7 @@ export type RecordView = 'undecided' | 'keep' | 'drop' | 'maybe' | 'all' | 'dupl
 export interface RankInfo { computedAt?: string; nKeep?: number; nDrop?: number; auc?: number | null; scored?: number }
 export type RankResult = ({ ready: true } & Required<Pick<RankInfo, 'computedAt' | 'nKeep' | 'nDrop' | 'scored'>> & { auc: number | null }) | { ready: false; reason: string; nKeep: number; nDrop: number };
 export interface DupSide { id: number; title: string; year: number | null; doi: string | null; source: string | null; decision: Decision | null }
-export interface DupPair { similarity: number; a: DupSide; b: DupSide }
+export interface DupPair { similarity: number; a: DupSide; b: DupSide; proposedBy?: 'claude'; reason?: string }
 export interface ChartField { id: number; name: string; description: string; kind: 'text' | 'select'; options: string[]; position: number }
 export interface ChartValue { value: string; evidence: string; source: 'human' | 'ai-draft' }
 export interface ChartRow { id: number; title: string; authors: string; year: number | null; venue: string; doi: string | null; url: string; notes: string; pdfFileId: string | null; values: Record<number, ChartValue> }
