@@ -54,7 +54,7 @@ export function registerWritingTools({ tool, z, text, UserError, svc }) {
   const section = z.lazy(() => z.object({
     title: z.string().min(1).max(200),
     purpose: z.string().max(1000).optional().describe('One or two sentences: what this section must achieve for the paper\'s argument'),
-    plan: z.string().max(20000).optional().describe('THE PLAN, multi-line markdown, typically 8-25 lines: an ordered outline of what to write. For each step say what to cover and why, which evidence, data or analysis to use, which sources to cite (reading-list titles), and how it connects to the next step. Put figures in `figures`, not here. Do not write the final prose.'),
+    plan: z.string().max(20000).optional().describe('THE PLAN, multi-line markdown, typically 8-25 lines: an ordered outline of what to write. For each step say what to cover and why, which evidence, data or analysis to use, which sources to cite (name each as "Author Year, short title", NEVER by its paper-… id, which the researcher cannot read; attach the id only through the structured `citations`), and how it connects to the next step. Put figures in `figures`, not here. Do not write the final prose.'),
     figures: z.array(figure).max(12).optional().describe('Figures, diagrams, tables this section needs'),
     guidance: z.string().max(2000).optional(),
     wordTarget: z.number().int().min(1).max(100000).optional(),

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ViewHeader, SectionHeader, Button, Card, Tag, Modal, TextField } from '../UI/clio';
 import { useAppStore } from '../../store/appStore';
 import { reviewsApi, type ReviewSummary } from '../../services/reviewsApi';
+import { humanizePaperIds } from '../../utils/paperRefs';
 import {
   writingApi, ROLES, FIGURE_KINDS,
   type Check, type Citation, type CiteKind, type Doc, type DocSummary, type Figure, type Op, type Paragraph, type Section, type Status, type TemplateInfo, type Unit,
@@ -119,7 +120,7 @@ function ParagraphCard({ p, doc, edit }: { p: Paragraph; doc: Doc; edit: Edit })
 }
 
 // ------------------------------------------------------------------------------------------------ prompts for Claude Desktop
-const PLAN_STYLE = 'a detailed multi-line plan: an ordered outline of 8 to 25 lines saying what to cover and why, the evidence or analysis to use, which of my reading-list papers to cite, and how each step leads to the next';
+const PLAN_STYLE = 'a detailed multi-line plan: an ordered outline of 8 to 25 lines saying what to cover and why, the evidence or analysis to use, which of my reading-list papers to cite (name each as "Author Year, short title", never by its paper-… id), and how each step leads to the next';
 const PAPER_PROMPT = (id: number) => `Plan the paper in writing space ${id}. Read it with writing_get. For every section that has no plan, use writing_edit (op=section, id=<section id>) to write ${PLAN_STYLE}. Add the figures, diagrams and tables each section needs with writing_edit (op=add_figure): say what each must show and how to build it. Do not write the prose: I write each section myself in Chlio. Cite only papers from my reading list (kind=reading) or screened records (kind=record); where a source is needed but not chosen, mark a gap with needed=true. Finish with writing_check and fix the high and medium issues.`;
 const SECTION_PROMPT = (docId: number, s: Section) => `In writing space ${docId}, read the section "${s.title}" (section_id ${s.id}) with writing_get. Then use writing_edit (op=section, id=${s.id}) to write its plan: ${PLAN_STYLE}. Add the figures, diagrams and tables it needs with op=add_figure. Do not write the prose; I will write it myself. Cite only my reading-list papers, or mark a gap with needed=true.${s.draft ? ' I have already written a draft: read it with include_draft=true and adjust the plan to what is missing.' : ''}`;
 
@@ -145,7 +146,10 @@ function inline(text: string): React.ReactNode[] {
 
 /** Renders a plan the way it was written: numbered steps, nested bullets with their indentation, blank lines as gaps. */
 function PlanText({ text }: { text: string }) {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const readingList = useAppStore((s) => s.readingList);
+  // Plans written by Claude may name papers by id; show author, year and title instead.
+  const shown = useMemo(() => humanizePaperIds(text, readingList), [text, readingList]);
+  const lines = shown.replace(/\r\n?/g, '\n').split('\n');
   return (
     <div style={{ fontSize: 14, lineHeight: 1.6 }}>
       {lines.map((raw, i) => {

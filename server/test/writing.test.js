@@ -181,6 +181,13 @@ test('MCP: Claude builds a complete plan down to sentences with citations, then 
   assert.match(text(await call(c, 'writing_get', { doc_id: did, section_id: introId })), /Subsections: \[\d+\] Timing/);
   assert.equal((await call(c, 'writing_edit', { doc_id: did, ops: [{ op: 'move_section', id: introId, parentId: sub }] })).isError, true, 'no cycles');
 
+  // a plan that names a paper by its id is exported with a readable reference, and unknown ids are left alone
+  await call(c, 'writing_edit', { doc_id: did, ops: [{ op: 'section', id: introId, plan: '1. Contrast with `paper-1` and paper-1x\n   - cite paper-1.' }] });
+  const planMd = text(await call(c, 'writing_export', { doc_id: did }));
+  assert.match(planMd, /Contrast with Hoogeboom 2022 \(Equivariant diffusion for molecule generation\) and paper-1x/);
+  assert.match(planMd, /cite Hoogeboom 2022 \(Equivariant/);
+  assert.doesNotMatch(planMd, /`paper-1`/);
+
   // export
   const md = text(await call(c, 'writing_export', { doc_id: did }));
   assert.match(md, /\*\*Central argument:\*\* Conditioning timing/);

@@ -552,9 +552,21 @@ export function createWritingService(db) {
   }
 
   const citeText = (c) => (c.resolved ? `${c.resolved.authors?.split(/[,;]/)[0] || 'Unknown'}${c.resolved.year ? ` ${c.resolved.year}` : ''}` : c.status === 'needed' ? `NEEDED: ${c.label}` : c.label || c.ref);
+  /** Plans written through MCP may name papers by reading-list id; print "Author Year (Title)" instead (same rule as the UI). */
+  function humanizePaperIds(text, papers) {
+    if (!text || !papers.length) return text;
+    const byId = new Map(papers.map((p) => [p.id, p]));
+    const alt = [...byId.keys()].sort((a, b) => b.length - a.length).map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    return text.replace(new RegExp(`\`?(?<![\\w-])(${alt})(?![\\w-])\`?`, 'g'), (_m, id) => {
+      const p = byId.get(id);
+      const title = p.title.length > 50 ? `${p.title.slice(0, 50).trimEnd()}…` : p.title;
+      return `${(p.authors || '').split(/[,;]/)[0].trim() || 'n.a.'}${p.year ? ` ${p.year}` : ''} (${title})`;
+    });
+  }
   /** mode 'plan': the full plan with arguments and citations. mode 'draft': the prose written so far, in order. */
   function exportMarkdown(docId, mode = 'plan') {
     const doc = getDoc(docId);
+    const readingList = readState().readingList || [];
     const out = [`# ${doc.title}`, ''];
     if (mode === 'plan') {
       if (doc.thesis) out.push(`**Central argument:** ${doc.thesis}`, '');
@@ -568,7 +580,7 @@ export function createWritingService(db) {
         if (mode === 'plan') {
           if (s.purpose) out.push(`*Purpose: ${s.purpose}*`, '');
           if (s.wordTarget) out.push(`*Target: about ${s.wordTarget} words*`, '');
-          if (s.plan) out.push(s.plan, '');
+          if (s.plan) out.push(humanizePaperIds(s.plan, readingList), '');
           if (s.figures.length) out.push('**Figures and diagrams**', '', ...s.figures.map((f) => `- ${f.kind}${f.status === 'made' ? ' (made)' : ''}: ${f.title ? `**${f.title}**. ` : ''}${f.description}`.trim()), '');
           if (s.citations.length) out.push(`Section sources:${cites(s.citations)}`, '');
         } else if (s.draft) {
