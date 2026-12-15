@@ -1,0 +1,11 @@
+# Fence proxy on minos. Host network so it can reach the app on 127.0.0.1:4191 and the Windows node over the tailnet.
+services:
+  fence:
+    image: caddy:2-alpine
+    container_name: chlio-fence
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    mem_limit: 128m
+    logging: { driver: json-file, options: { max-size: "5m", max-file: "3" } }

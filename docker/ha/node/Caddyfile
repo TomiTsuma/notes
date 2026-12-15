@@ -1,0 +1,36 @@
+# Front door for Chlio on every node (identical on both; only PEER differs, set in .env).
+#
+#   cloudflared (this node's connector) -> this Caddy :4191 -> whichever app is the LEADER.
+#
+# Each upstream is health-checked against ITS OWN node's HA agent (port 9100, /leader), not against the app: the agent answers 200
+# only while its node holds a fresh lease. So traffic can only ever reach the leader; a crashed, frozen or fenced agent stops
+# answering and is skipped. `lb_policy first` prefers the local app when it is the leader (no extra hop).
+# While there is no leader at all (a failover in progress) requests are HELD for up to 45 s instead of failing, which hides the blip.
+{
+	admin off
+	auto_https off
+	servers {
+		# keep Cloudflare's X-Forwarded-Proto/-For: cookies and Google sign-in need to see https
+		trusted_proxies static private_ranges 100.64.0.0/10
+	}
+}
+
+:{$CADDY_PORT} {
+	reverse_proxy 127.0.0.1:{$APP_PORT} {$PEER}:{$APP_PORT} {
+		lb_policy first
+		lb_try_duration 45s
+		lb_try_interval 300ms
+		health_uri /leader
+		health_port {$AGENT_PORT}
+		health_interval 1s
+		health_timeout 1s
+		health_status 2xx
+		flush_interval -1
+		header_down X-Served-By {http.reverse_proxy.upstream.hostport}
+	}
+	log {
+		output stdout
+		format console
+		level WARN
+	}
+}

@@ -30,6 +30,8 @@ COPY server/mcp ./server/mcp
 COPY server/screening ./server/screening
 # Paper writing planner (server/writing/*.js and its built-in templates).
 COPY server/writing ./server/writing
+# Failover tooling (standby catch-up agent, dry-run reconcile report). Not used by the app itself.
+COPY server/reconcile ./server/reconcile
 
 ENV CLIO_DATA_DIR=/data
 ENV CLIO_DIST_DIR=/app/dist

@@ -1,0 +1,32 @@
+# Fence for chlio.ereuna.org on minos. cloudflared (minos) sends chlio here instead of straight to the app.
+#   1st upstream: the Windows node's fence listener. Its /api/health is 200 ONLY while the Windows node is promoted
+#                 (it holds changes made during an outage that minos lacks), otherwise 503.
+#   2nd upstream: minos' own app.
+# `lb_policy first` + the health check: while the Windows node is promoted every request goes there; in every other
+# case (not promoted, unreachable, powered off) minos serves itself. So a stale minos never answers after an outage.
+{
+	admin off
+	auto_https off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+:4181 {   # any Host header (Cloudflare sends chlio.ereuna.org); still bound to loopback only below
+	bind 127.0.0.1
+	reverse_proxy 100.125.47.49:8081 127.0.0.1:4191 {
+		lb_policy first
+		lb_try_duration 6s
+		lb_try_interval 250ms
+		health_uri /api/health
+		health_interval 5s
+		health_timeout 3s
+		health_status 2xx
+		fail_duration 15s
+		flush_interval -1
+		header_down X-Served-By {http.reverse_proxy.upstream.hostport}
+	}
+	log {
+		output stdout
+		format console
+	}
+}

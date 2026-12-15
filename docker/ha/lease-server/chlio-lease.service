@@ -1,0 +1,31 @@
+[Unit]
+Description=Chlio lease server (tie-breaker for the two-node failover)
+After=network-online.target wg-quick@wgaz.service tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=chlio-lease
+Group=chlio-lease
+SupplementaryGroups=litestream
+Environment=LEASE_BIND=10.78.0.1,100.79.189.104
+Environment=LEASE_PORT=7480
+Environment=LEASE_STATE=/var/lib/chlio-lease/leases.json
+Environment=LEASE_TOKEN_FILE=/etc/chlio-lease/token
+# read-only view of the replicas (lease name = directory), to answer "what is the newest replica" and serve it as one tar
+Environment=LEASE_REPLICA_DIRS=chlio=/srv/litestream/data/chlio-ha,chlio-test=/srv/litestream/data/chlio-ha-test
+ExecStart=/usr/bin/python3 /opt/chlio-lease/lease_server.py
+Restart=always
+RestartSec=2
+StateDirectory=chlio-lease
+# hardening: this process only needs to bind a port and write its state file
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/chlio-lease
+ReadOnlyPaths=/srv/litestream
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

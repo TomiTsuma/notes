@@ -1,0 +1,59 @@
+# One HA stack per node: the agent and the Caddy front door. Everything is parameterised by ./.env (see .env.example), so the
+# same file runs production (project chlio-ha) and the scratch test stack (project chlio-ha-test, other ports/volume/lease name).
+# Host networking on purpose: Caddy must reach 127.0.0.1:<app> and the peer over the tailnet, and the agent must answer on :9100.
+services:
+  agent:
+    image: ${HA_IMAGE:-chlio-ha-agent:1}
+    container_name: ${PROJECT:-chlio-ha}-agent
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 45s            # SIGTERM = planned hand-over: flush the replica, push files, release the lease
+    user: "0:0"                       # the app owns clio.db as root
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]           # read the 600 key / token files owned by the host user
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      HA_NODE: ${HA_NODE}
+      HA_PREFERRED: ${HA_PREFERRED:-0}
+      HA_ADOPT_LOCAL: ${HA_ADOPT_LOCAL:-0}
+      HA_LEASE_URL: ${HA_LEASE_URL}
+      HA_LEASE_NAME: ${HA_LEASE_NAME:-chlio}
+      HA_LEASE_TOKEN_FILE: /etc/ha/lease_token
+      HA_HUB_HOST: ${HA_HUB_HOST}
+      HA_HUB_PORT: ${HA_HUB_PORT:-22}
+      HA_HUB_USER: ${HA_HUB_USER:-litestream}
+      HA_HUB_KEY: /etc/ha/id_hub
+      HA_HUB_HOSTKEY: ${HA_HUB_HOSTKEY}
+      HA_REPLICA_BASE: ${HA_REPLICA_BASE:-/data/chlio-ha}
+      HA_FILES_BASE: ${HA_FILES_BASE:-/data/chlio-files}
+      HA_PORT: ${AGENT_PORT:-9100}
+      HA_CFG_JSON: ${HA_CFG_JSON:-{}}
+      HA_APP_URL: http://127.0.0.1:${APP_PORT:-4190}/api/health
+      HA_KUMA_PUSH_URL: ${HA_KUMA_PUSH_URL:-}
+    volumes:
+      - data:/data
+      - ./state:/state
+      - ./secrets:/etc/ha:ro
+    mem_limit: 256m
+    pids_limit: 128
+    logging: { driver: json-file, options: { max-size: "5m", max-file: "3" } }
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: ${PROJECT:-chlio-ha}-caddy
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      CADDY_PORT: ${CADDY_PORT:-4191}
+      APP_PORT: ${APP_PORT:-4190}
+      AGENT_PORT: ${AGENT_PORT:-9100}
+      PEER: ${PEER}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    mem_limit: 128m
+    logging: { driver: json-file, options: { max-size: "5m", max-file: "3" } }
+
+volumes:
+  data:
+    external: true
+    name: ${DATA_VOLUME:-chlio_clio-data}
